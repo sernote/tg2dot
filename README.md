@@ -142,4 +142,5 @@ python3 tools/verify-release.py /tmp/tg2dot-portable.zip
 
 ## Лицензия
 
-Лицензия проекта пока не выбрана. Наличие исходников и архива не означает предоставления лицензии MIT или другой открытой лицензии. Сведения о сторонних компонентах и статус решения — в [LICENSE-NOTICE.md](LICENSE-NOTICE.md).
+[MIT](LICENSE), Copyright (c) 2026 sernote. Сторонние зависимости сохраняют
+собственные лицензии и уведомления: [LICENSE-NOTICE.md](LICENSE-NOTICE.md).

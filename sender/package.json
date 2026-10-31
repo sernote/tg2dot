@@ -24,5 +24,6 @@
     "miniflare": {
       "sharp": "0.35.4"
     }
-  }
+  },
+  "license": "MIT"
 }
