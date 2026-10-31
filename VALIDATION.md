@@ -1,0 +1,73 @@
+# Проверка переносимого выпуска 2026-10-31
+
+Среда: Node.js 24.19.0, npm 11.9.0, Python 3.12.14. Проверки локальные,
+с синтетическими владельцем/ботом/адресами; production не является тестовым стендом.
+
+## Набор проверок
+
+| Проверка | Зафиксированный результат |
+| --- | --- |
+| Полный Sender npm test после переноса исправлений | 683/683 |
+| Полный Receiver npm test после настройки и build | 138/138 |
+| Status / acquisition / native ambiguity regression | 28/28; до переноса status/fence исправлений 12 отказов |
+| Receiver origin: mixed-case, :443, нестандартный :8443 | PASS; до исправления mixed-case regression падал |
+| Package/verification regression | 11/11; включены SQLite sidecars, symlinks, path aliases, tampering, nested manifest и byte-identical ZIP |
+| Sender/Receiver build + validate | Проверяются повторно из ZIP командой ниже |
+| Bootstrap/config/rehash/rebind rejection | tools/test-setup.py |
+| Независимый review | Исправлены выявленные пропуски; нет открытых Critical/Important по runtime и упаковке |
+
+Верификатор запускает **полные** наборы из свежей распаковки. Основная синтетическая
+установка не настраивает recovery; отдельный smoke-тест проверяет optional конфигуратор
+в своей временной копии, без включения и без credentials. Нет обращения к живым
+Sender/Receiver/Telegram.
+`npm ci` может обращаться к реестру зависимостей. Успех команды не доказывает
+развёртывание или наличие нужных прав/платформенных возможностей у получателя.
+
+## Воспроизведение именно ZIP
+
+Из ненастроенного исходного дерева:
+
+```sh
+python3 tools/package.py /tmp/tg2dot-portable.zip
+python3 tools/verify-release.py /tmp/tg2dot-portable.zip
+```
+
+ZIP должен быть вне source tree и не существовать до упаковки. Верификатор
+проверяет CRC, допустимые пути и полный SHA256SUMS, сканирует содержимое,
+запускает Python regression и настройку/rehash, создаёт новую синтетическую
+конфигурацию, затем npm ci/build/validate/test сначала Receiver, потом Sender.
+Результат каждого шага и итоговые количества выводятся в stdout; exit 0 означает
+успех всей последовательности. Не заменяйте эту проверку тестом только working tree.
+
+Повторная упаковка неизменённых исходников тем же Python/zlib должна дать те же
+bytes: порядок, timestamp, permissions и compression заданы явно. SHA256SUMS
+проверяет целостность, но не является подписью автора.
+
+## Source profile
+
+Новая установка: native revision 0 → lineage `telegram-dot-lite-recovery-v1`, revision 1.
+Native installation map: 22 модуля; полный reviewed pool: 27.
+Unconfigured pool SHA-256:
+`8958e6719fb33b11af1e97331e95a1f99a1fbb551957798e6a44224178ae20ce`.
+Generated bundle: 235131 bytes. Конфигуратор меняет digest для нового Receiver origin;
+это собственный portable pin, не журнал или migration другой установки.
+
+## Сквозные сценарии и пределы доказательств
+
+Локальные интеграционные тесты запускают настоящий native код в новом VM на каждый
+вызов, сохранённую SQLite и настоящий Receiver. Отдельные тесты выключенного
+внешнего recovery вызывают его exported scheduled handler и HMAC endpoint с
+поддельным транспортом. Проверены FIFO и независимые темы, process-death границы,
+lost ACK, terminal commit gap, expired lease/stale holder, bootstrap backlog,
+duplicate wakes, source/owner mismatch, disabled path, signature identity и attempt24.
+
+Fake-time результаты, **не production SLA**:
+
+- 100 ms/photo: девятое фото accepted за 0.9 s без нового ingress или scheduler.
+- 5 s/photo: шесть за 30 s немедленным путём; без независимого wake остаток pending.
+- Только в отдельном тесте внешнего recovery wake на 60 s завершает медленный burst
+  на 75 s; сохранённую быструю очередь — на 60.9 s. Такой wake не включён в установку.
+
+Падение процесса моделируется на границах durable операций; это не OS-kill тест.
+Реальные private Dispatch/service access, D1, Telegram runtime execution limit,
+cloud scheduler и задержка пробуждения dot этими тестами не измерены.

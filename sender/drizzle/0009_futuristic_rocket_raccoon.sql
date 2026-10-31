@@ -1,0 +1,1 @@
+ALTER TABLE `telegram_bridge_progress` ADD `last_draft_text` text DEFAULT '' NOT NULL;

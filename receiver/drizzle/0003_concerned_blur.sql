@@ -1,0 +1,1 @@
+ALTER TABLE `telegram_updates` ADD `attachments_json` text DEFAULT '[]' NOT NULL;
