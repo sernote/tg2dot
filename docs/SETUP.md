@@ -9,7 +9,7 @@ Sender поддерживается **только за owner-private Sites gate
 ## 1. Свой бот и приватный Sender
 
 1. Создать собственный бот через официальный BotFather и два новых Sites проекта: Sender и Receiver. Сначала оба owner-private. Сохранить точные project IDs и origin Receiver. Не использовать чужие grants, базы, URL или ключи.
-2. В защищённых настройках Sender добавить `TELEGRAM_BOT_TOKEN`. Не вставлять его в чат, репозиторий, config JSON или `.env` из архива. Использовать обязательный protected-input/confirmation механизм платформы.
+2. В защищённых настройках Sender добавить `TELEGRAM_BOT_TOKEN`. Не вставлять его в чат, репозиторий, config JSON или локальные `.env`-файлы. Использовать обязательный protected-input/confirmation механизм платформы.
 3. Из корня подготовить только приватный bootstrap:
 
 ```sh
@@ -45,7 +45,7 @@ python3 tools/configure.py config.local.json
 (cd sender && npm ci && npm run build && npm test && npm run validate)
 ```
 
-Сохранить соседнюю структуру компонентов: часть тестов парная. Exact source → saved version → deploy → terminal status; ошибки публикации не считать успехом. Sender всегда owner-private. В ZIP нет установленных зависимостей и build artifacts.
+Сохранить соседнюю структуру компонентов: часть тестов парная. Exact source → saved version → deploy → terminal status; ошибки публикации не считать успехом. Sender всегда owner-private. В репозитории нет установленных зависимостей и build artifacts.
 
 ## 4. Постоянный message pipeline
 
@@ -73,10 +73,10 @@ Private-topics режим включать через поддерживаемы
 
 ## Проверка delivery-профиля
 
-Использовать согласованную пару Sender + Receiver из этого архива: новый native relay нуждается в подписанном read-only status Receiver. Никаких новых credentials/config selectors для этого не требуется: используется существующий derived relay key и фиксированный origin из `config.local.json`. Конфигуратор пересчитывает digest нового source pool, не копирует production pin.
+Использовать согласованную пару Sender + Receiver из одного commit этого репозитория: новый native relay нуждается в подписанном read-only status Receiver. Никаких новых credentials/config selectors для этого не требуется: используется существующий derived relay key и фиксированный origin из `config.local.json`. Конфигуратор пересчитывает digest нового source pool, не копирует production pin.
 
 Достаточно одного одобренного настоящего обмена после green local tests; не устраивать искусственный отказ/спам без разрешения. При реальном отказе фиксированное русское уведомление может быть отправлено от имени бота только подтверждённому владельцу и в доказанную тему. Согласие на включение bridge/native должно учитывать это поведение. Не обещать мгновенный dispatcher: этот пакет чинит принятие/очередь/восстановление, не внешнее планирование dot.
 
 ## Независимое восстановление
 
-**Этот этап не входит в установку.** Не запускайте configure-recovery.py, не создавайте recovery keys/service access, Worker или cron. Событийный путь работает без них; постоянная telegram.message подписка остаётся обязательной. Текущий контракт Telegram Serverless не предоставляет автономного time-trigger. Медленный burst, backoff или остановка процесса могут оставить pending до нового события или отдельно разрешённого ручного drain. Ограничения — [RECOVERY.md](RECOVERY.md). Для local test/build используйте отдельную configured копию, не изменяя исходный переносимый архив.
+**Этот этап не входит в установку.** Не запускайте configure-recovery.py, не создавайте recovery keys/service access, Worker или cron. Событийный путь работает без них; постоянная telegram.message подписка остаётся обязательной. Текущий контракт Telegram Serverless не предоставляет автономного time-trigger. Медленный burst, backoff или остановка процесса могут оставить pending до нового события или отдельно разрешённого ручного drain. Ограничения — [RECOVERY.md](RECOVERY.md). Для local test/build используйте отдельную configured копию, не изменяя исходный ненастроенный checkout.
