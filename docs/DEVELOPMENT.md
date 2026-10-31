@@ -54,3 +54,16 @@ Receiver нужно собрать до его worker-тестов. Катал�
 Фактический отчёт выпуска хранится в [VALIDATION.md](../VALIDATION.md). В нём следует различать локальные проверки, живые наблюдения и непроверенные сценарии. После новой установки требуется конечный успешный статус публикации и один согласованный обмен в Telegram.
 
 Не включайте внешний recovery worker, таймеры или новые credentials ради прохождения тестов. Отдельные recovery-исходники не входят в обычную установку. Ограничения немедленного продолжения очереди описаны в [RECOVERY.md](RECOVERY.md).
+
+## GitHub Actions
+
+[Verify portable release](../.github/workflows/verify.yml) запускает те же команды
+для push в main, pull request и ручного workflow_dispatch. Runner — Ubuntu 24.04,
+Node.js — 24.19.0; Actions закреплены точными commit SHA. Workflow создаёт ZIP,
+проверяет новую синтетическую установку и сравнивает две упаковки побайтно.
+
+Разрешения ограничены `contents: read`; checkout не сохраняет credential.
+Пользовательские secrets, deploy, release publication и recovery scheduler
+не используются. PR выполняется через `pull_request`, не через привилегированный
+`pull_request_target`. Настройки секретов для CI не нужны. Фактический результат
+проверяйте в Actions для конкретного commit SHA; локальный PASS не заменяет его.
