@@ -163,6 +163,44 @@ test('HTTP readiness requires the exact shared header and a bounded nonce', asyn
   assert.equal((await handleBridgeReady(ready('a'.repeat(32)), env, { publicMode: false })).status, 503);
   assert.equal((await handleBridgeReady(ready('short'), env, { publicMode: true })).status, 400);
 });
+test('154-second voice keeps its stored v1 attachment receipt bytes while advertising a 10 MiB download limit', async t => {
+  const { env, sql } = await ownerEnv();
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'Cloudflare');
+  Object.defineProperty(globalThis, 'Cloudflare', { value: { compatibilityFlags: { global_fetch_strictly_public: true } }, configurable: true });
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'Cloudflare', previous); else delete globalThis.Cloudflare; sql.close(); });
+  let clock = 1790794251000;
+  const now = () => clock;
+  const fetcher = async (_url, options) => { const b = JSON.parse(options.body); return b.type === 'verification' ? Response.json({ challenge: b.challenge }) : new Response(null, { status: 204 }); };
+  await handleMcp(rpc('events/subscribe', { name: 'telegram.message', arguments: {}, delivery: { mode: 'webhook', url: 'https://callback.example.com/receiver', secret: 'whsec_' + Buffer.alloc(32, 17).toString('base64') } }, 'new-site-owner'), env, { events: { fetcher, now } });
+  await handleMcp(rpc('tools/call', { name: 'arm_receiver', arguments: { activate_approved: true } }, 'new-site-owner'), env, { events: { now } });
+  const voice = update(51); delete voice.message.text;
+  voice.message.voice = { file_id: 'fixture_voice_154s', mime_type: 'audio/ogg', file_size: 3_183_222, duration: 154 };
+  assert.equal((await acceptTelegramUpdate(incoming(voice), env, { fetcher, now })).status, 200);
+  const stored = sql.prepare('SELECT event_id,attachments_json,received_at FROM telegram_updates WHERE update_id=51').get();
+  assert.ok(stored);
+  assert.equal(stored.received_at, 1790794251);
+  assert.deepEqual(JSON.parse(stored.attachments_json), [{ kind: 'voice', file_id: 'fixture_voice_154s', mime_type: 'audio/ogg', file_size: 3_183_222, duration: 154 }]);
+  // Explicit previous-version proof, before calling the current reader. Plain
+  // fixture IDs remain configurable; the old v1 field order and signing domain
+  // are independent of the current implementation and exclude advertised limits.
+  const legacyProof = { v: 1, bot_id: 100000002, chat_id: 100000001, sender_id: 100000001,
+    message_id: 51, update_id: 51, received_at: 1790794251,
+    attachment: { kind: 'voice', file_id: 'fixture_voice_154s', mime_type: 'audio/ogg', file_size: 3_183_222, duration: 154 } };
+  const legacyEncoded = Buffer.from(JSON.stringify(legacyProof)).toString('base64url');
+  const oldReceipt = legacyEncoded + '.' + createHmac('sha256', secret).update('telegram-attachment-receipt-v1.' + legacyEncoded).digest('base64url');
+  const read = async () => (await (await handleMcp(rpc('tools/call', { name: 'read_bridge_message', arguments: { event_id: stored.event_id } }, 'new-site-owner'), env, { events: { now } })).json()).result.structuredContent;
+  const first = await read();
+  assert.equal(first.ok, true);
+  assert.equal(first.attachments[0].attachment_receipt, oldReceipt);
+  assert.equal(first.attachments[0].duration, 154);
+  assert.equal(first.attachments[0].file_size, 3_183_222);
+  clock += 60_000;
+  const repeated = await read();
+  assert.equal(repeated.attachments[0].attachment_receipt, oldReceipt);
+  assert.deepEqual(sql.prepare('SELECT event_id,attachments_json,received_at FROM telegram_updates WHERE update_id=51').get(), stored);
+  assert.equal(first.attachments[0].limit_bytes, 10_485_760);
+  assert.equal(repeated.attachments[0].limit_bytes, 10_485_760);
+});
 test('new data and arm tools reject anonymous, other owners, and unexpected arguments', async () => {
   const { env } = await ownerEnv();
   for (const user of [undefined, 'another-user']) for (const name of ['receiver_status', 'arm_receiver', 'read_bridge_message']) {

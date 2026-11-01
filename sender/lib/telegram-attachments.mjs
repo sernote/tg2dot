@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { telegramApi, TelegramError } from './telegram.mjs';
-export const MAX_ATTACHMENT_BYTES = 1_048_576;
+export const MAX_ATTACHMENT_BYTES = 10_485_760;
 class AttachmentError extends Error { constructor(code) { super(code); this.code = code; } }
 const reject = code => { throw new AttachmentError(code); };
 const positive = n => Number.isSafeInteger(n) && n > 0;
@@ -30,7 +30,7 @@ function verify(value, secret, bound) {
   return a;
 }
 function sniff(bytes, kind) {
-  const b = Buffer.from(bytes), start = b.subarray(0,16);
+  const b = bytes, start = b.subarray(0,16);
   if (b.length >= 8 && start.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) return 'image/png';
   if (b.length >= 3 && b[0] === 255 && b[1] === 216 && b[2] === 255) return 'image/jpeg';
   if (['GIF87a','GIF89a'].includes(start.subarray(0,6).toString())) return 'image/gif';
@@ -43,7 +43,15 @@ function sniff(bytes, kind) {
   if (start.subarray(0,3).toString() === 'ID3' || (b.length >= 2 && b[0] === 255 && (b[1] & 224) === 224)) return 'audio/mpeg';
   if (start.subarray(4,8).toString() === 'ftyp') return ['voice','audio'].includes(kind) ? 'audio/mp4' : 'video/mp4';
   if (start.subarray(0,4).equals(Buffer.from([26,69,223,163]))) return ['voice','audio'].includes(kind) ? 'audio/webm' : 'video/webm';
-  try { const s = new TextDecoder('utf-8', { fatal: true }).decode(bytes); if (!/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(s)) return 'text/plain'; } catch { /* Unknown binary stays inert. */ }
+  try {
+    // Validate all UTF-8 without making a second attachment-sized text string.
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    for (let at = 0; at < bytes.byteLength; at += 65_536) {
+      if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(decoder.decode(bytes.subarray(at, at + 65_536), { stream: true }))) return 'application/octet-stream';
+    }
+    decoder.decode();
+    return 'text/plain';
+  } catch { /* Unknown binary stays inert. */ }
   return 'application/octet-stream';
 }
 function compatible(actual, hint, kind) {
@@ -58,17 +66,48 @@ function compatible(actual, hint, kind) {
 async function download(token, path, fetcher) {
   // Only paths returned by Telegram getFile, never a caller-selected URL.
   if (typeof path !== 'string' || path.length > 1024 || !/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+$/.test(path) || path.split('/').some(p => p === '.' || p === '..')) reject('unsafe_attachment_path');
-  let response;
-  try { response = await fetcher(`https://api.telegram.org/file/bot${token}/${path}`, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(8000) }); } catch { reject('attachment_download_unavailable'); }
-  if (!response.ok) { try { await response.body?.cancel(); } catch { /* no body */ } reject(response.status >= 300 && response.status < 400 ? 'attachment_redirect_refused' : 'attachment_download_unavailable'); }
-  const length = response.headers.get('content-length');
-  if (length && (!/^\d+$/.test(length) || Number(length) > MAX_ATTACHMENT_BYTES)) { try { await response.body?.cancel(); } catch { /* no body */ } reject('attachment_too_large'); }
-  const reader = response.body?.getReader(), chunks = []; let size = 0;
-  try {
-    if (reader) while (true) { const part = await reader.read(); if (part.done) break; size += part.value.byteLength; if (size > MAX_ATTACHMENT_BYTES) { await reader.cancel(); reject('attachment_too_large'); } chunks.push(part.value); }
-  } catch (e) { if (e instanceof AttachmentError) throw e; reject('attachment_download_unavailable'); }
-  const bytes = new Uint8Array(size); let at = 0; for (const chunk of chunks) { bytes.set(chunk, at); at += chunk.byteLength; }
-  return bytes;
+  const controller = new AbortController();
+  let reader, timer;
+  const cancel = body => { try { Promise.resolve(body?.cancel()).catch(() => {}); } catch { /* Cancellation is best effort, never an unbounded wait. */ } };
+  const task = (async () => {
+    let response;
+    try { response = await fetcher(`https://api.telegram.org/file/bot${token}/${path}`, { method: 'GET', redirect: 'manual', signal: controller.signal }); } catch { reject('attachment_download_unavailable'); }
+    if (controller.signal.aborted) { cancel(response.body); reject('attachment_download_unavailable'); }
+    if (!response.ok) { cancel(response.body); reject(response.status >= 300 && response.status < 400 ? 'attachment_redirect_refused' : 'attachment_download_unavailable'); }
+    const length = response.headers.get('content-length');
+    if (length && (!/^\d+$/.test(length) || Number(length) > MAX_ATTACHMENT_BYTES)) { cancel(response.body); reject('attachment_too_large'); }
+    reader = response.body?.getReader();
+    // One bounded backing buffer; do not retain arbitrary numbers of chunks or
+    // their larger backing arrays. Geometric growth limits aggregate copying.
+    let bytes = Buffer.allocUnsafe(length ? Number(length) : 65_536), size = 0;
+    try {
+      if (reader) while (true) {
+        const part = await reader.read();
+        if (controller.signal.aborted) reject('attachment_download_unavailable');
+        if (part.done) break;
+        const next = size + part.value.byteLength;
+        if (next > MAX_ATTACHMENT_BYTES) { cancel(reader); reject('attachment_too_large'); }
+        if (next > bytes.byteLength) {
+          const grown = Buffer.allocUnsafe(Math.min(MAX_ATTACHMENT_BYTES, Math.max(next, bytes.byteLength * 2)));
+          grown.set(bytes.subarray(0, size)); bytes = grown;
+        }
+        bytes.set(part.value, size); size = next;
+      }
+      return bytes.subarray(0, size);
+    } catch (e) {
+      cancel(reader);
+      if (e instanceof AttachmentError) throw e;
+      reject('attachment_download_unavailable');
+    } finally { try { reader?.releaseLock(); } catch { /* A pending read is being cancelled. */ } }
+  })();
+  const deadline = new Promise((_, rejectTimeout) => {
+    timer = setTimeout(() => {
+      controller.abort(); cancel(reader);
+      rejectTimeout(new AttachmentError('attachment_download_unavailable'));
+    }, 30_000);
+  });
+  try { return await Promise.race([task, deadline]); }
+  finally { clearTimeout(timer); }
 }
 export async function readAttachment(args, { secret, bound, token, fetcher }) {
   try {
@@ -83,7 +122,7 @@ export async function readAttachment(args, { secret, bound, token, fetcher }) {
     if (a.file_size !== undefined && a.file_size !== bytes.byteLength) reject('attachment_size_mismatch');
     const mime = sniff(bytes, a.kind); if (!compatible(mime, a.mime_type, a.kind)) reject('attachment_mime_mismatch');
     const name = (a.file_name ?? `${a.kind}-attachment`).replaceAll('\\','/').split('/').at(-1).replace(/[\x00-\x1f\x7f]/g,'').slice(0,256) || 'attachment';
-    return { ok: true, kind: a.kind, file_name: name, mime_type: mime, size_bytes: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex'), contents_are_untrusted: true, bytes_base64: Buffer.from(bytes).toString('base64') };
+    return { ok: true, kind: a.kind, file_name: name, mime_type: mime, size_bytes: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex'), contents_are_untrusted: true, bytes_base64: bytes.toString('base64') };
   } catch (e) { return { ok: false, code: e instanceof AttachmentError || e instanceof TelegramError ? e.code : 'attachment_unavailable', limit_bytes: MAX_ATTACHMENT_BYTES }; }
 }
 

@@ -1,4 +1,5 @@
 import { persistRelayProof } from './delivery-status.mjs';
+import { ATTACHMENT_LIMIT_BYTES } from './message-attachments.mjs';
 /** Owner-bound Telegram event delivery; adapted from the reviewed synthetic callback core. */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { Buffer } from 'node:buffer';
@@ -252,7 +253,7 @@ export async function readBridgeMessage(args, dependencies) {
       const encoded = Buffer.from(JSON.stringify(proof)).toString('base64url');
       const signed = encoded + '.' + createHmac('sha256', ctx.webhookSecret).update('telegram-attachment-receipt-v1.' + encoded).digest('base64url');
       const { file_id, file_unique_id, ...metadata } = attachment;
-      return { ...metadata, attachment_receipt: signed, limit_bytes: 1048576 };
+      return { ...metadata, attachment_receipt: signed, limit_bytes: ATTACHMENT_LIMIT_BYTES };
     });
     return { ok: true, event_id: row.event_id, type: row.kind, text: row.text, context: storedContext, ...(ux?{route:ux.route,source:ux.source,choice:ux.choice}:{}), attachments, receipt, timing: { scope: 'receiver_delivery_and_read_handler', ...deliveryTiming(row), read_started_at_ms: readStarted, read_finished_at_ms: ctx.now() } };
   } catch (e) { return { ok: false, code: reason(e) }; }

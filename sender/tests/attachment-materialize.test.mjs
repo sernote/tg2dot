@@ -23,3 +23,27 @@ test('corrupt hashes sizes and unapproved selectors cannot write an attachment',
   for (const changes of [{ sha256: 'a'.repeat(64) }, { size_bytes: 999 }, { filename: '../../oops' }, { data_base64: '!bad!' }]) assert.notEqual(run(dir, Buffer.from('safe'), changes).status, 0);
   assert.equal(readdirSync(dir).length, 0);
 });
+
+const TEN_MIB = 10 * 1024 * 1024;
+test('materializer accepts exactly 10 MiB with the full bounded base64 envelope', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-file-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bytes = Buffer.alloc(TEN_MIB, 97), value = run(dir, bytes);
+  assert.equal(value.status, 0); assert.equal(value.result?.size_bytes, TEN_MIB);
+  assert.equal(readFileSync(value.result.path).length, TEN_MIB);
+  assert.equal(createHash('sha256').update(readFileSync(value.result.path)).digest('hex'), value.result.sha256);
+});
+test('materializer rejects declared or actual 10 MiB plus one without writing bytes', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-file-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bytes = Buffer.alloc(TEN_MIB + 1, 97);
+  for (const changes of [{}, {size_bytes: TEN_MIB}]) {
+    const value = run(dir, bytes, changes);
+    assert.equal(value.status, 1); assert.equal(value.result?.code, 'attachment_too_large');
+  }
+  assert.equal(readdirSync(dir).length, 0);
+});
+test('materializer refuses an oversized envelope with a fixed private error', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-file-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const value = run(dir, Buffer.alloc(TEN_MIB + 32 * 1024, 97));
+  assert.equal(value.status, 1); assert.equal(value.result?.code, 'attachment_envelope_too_large');
+  assert.equal(readdirSync(dir).length, 0);
+});

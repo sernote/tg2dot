@@ -24,7 +24,7 @@
 Известный отказ? → reason-specific русское уведомление, без fallback в General
 ```
 
-Сохранены owner-only, exact topic routing, rich/plain ответы, progress/end, proactive owner notifications, 1 МиБ attachment / 120 секунд voice и offline STT, no-blind-retry fences и обязательные подтверждения. Подписку не отключают после ошибки.
+Сохранены owner-only, exact topic routing, rich/plain ответы, progress/end, proactive owner notifications, 10 МиБ attachment / 1200 секунд voice и offline STT, no-blind-retry fences и обязательные подтверждения. Подписку не отключают после ошибки.
 
 ## Что не добавлено
 
@@ -51,3 +51,22 @@
   Exact response.url проверка relay сохранена.
 - Добавлены START-HERE, документация репозитория и воспроизводимые package/verify
   команды. Обычная установка явно исключает независимый scheduler.
+
+## 2026-11-01 — вложения 10 МиБ и локальный голос до 20 минут
+
+Лимит байтов повышен до 10 485 760 в receipt metadata, Telegram getFile metadata,
+HTTP header и фактическом потоке Sender, выборе фото/advertised limit Receiver
+и локальном materializer. Подписи и формат attachment receipt v1 не изменены.
+Старую неизменённую квитанцию можно использовать при прежней валидной привязке
+и пока не истёк её срок; лимит не встроен в подписанное доказательство.
+
+Загрузка файла ограничена 30 секундами на headers/body, с отменой и bounded
+буфером; отдельный getFile сохраняет прежний 8-секундный transport timeout.
+MCP base64 для 10 МиБ занимает около 14 МБ. Локально проверена сериализация
+двух параллельных ответов; hosted gateway/client и его memory limits требуют
+отдельной проверки. Это не обещание неограниченного параллелизма.
+
+Для отдельного проверенного локального ASR целевой предел — 1200 секунд (20 минут).
+ASR helper/model не входят в этот репозиторий. Native intake хранит metadata
+и не получает новый duration-фильтр. Native source/pins, management response
+лимиты и scheduler не меняются. Подробности: docs/ATTACHMENTS.md.

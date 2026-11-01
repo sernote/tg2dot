@@ -1,6 +1,6 @@
 const validFile = f => f && typeof f === 'object' && typeof f.file_id === 'string' && /^[A-Za-z0-9_-]{1,1024}$/.test(f.file_id);
 const number = n => Number.isSafeInteger(n) && n >= 0;
-const cap = 1_048_576;
+export const ATTACHMENT_LIMIT_BYTES = 10_485_760;
 export function messageAttachment(message) {
   // These older overlapping media fields must not be misclassified as ordinary
   // documents/photos. Their captions can be added separately in a future change.
@@ -11,7 +11,7 @@ export function messageAttachment(message) {
   if (kind === 'photo') {
     if (!Array.isArray(f) || !f.length || f.length > 20) return null;
     const candidates = f.filter(validFile); if (!candidates.length) return null;
-    const within = candidates.filter(x => !number(x.file_size) || x.file_size <= cap);
+    const within = candidates.filter(x => !number(x.file_size) || x.file_size <= ATTACHMENT_LIMIT_BYTES);
     f = (within.length ? within : candidates).slice().sort((a,b) => (Number(b.width) * Number(b.height) || 0) - (Number(a.width) * Number(a.height) || 0))[0];
   }
   if (!validFile(f)) return null;

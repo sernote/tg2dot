@@ -9,8 +9,10 @@ import re
 import sys
 import termios
 
-LIMIT = 1_048_576
-ENVELOPE_LIMIT = 1_410_000
+LIMIT = 10 * 1024 * 1024
+# Base64 is 4 bytes per three input bytes, plus bounded JSON metadata.
+BASE64_LIMIT = 4 * ((LIMIT + 2) // 3)
+ENVELOPE_LIMIT = BASE64_LIMIT + 16_384
 EXTENSIONS = {"text/plain": ".txt", "application/pdf": ".pdf", "application/zip": ".zip", "audio/ogg": ".ogg", "audio/wav": ".wav", "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/flac": ".flac", "audio/webm": ".webm", "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
 
 
@@ -35,7 +37,11 @@ def main():
         raise ValueError("invalid_attachment_type")
     if not isinstance(item["data_base64"], str):
         raise ValueError("invalid_attachment_bytes")
+    if len(item["data_base64"]) > BASE64_LIMIT:
+        raise ValueError("attachment_too_large")
     data = base64.b64decode(item["data_base64"], validate=True)
+    if len(data) > LIMIT:
+        raise ValueError("attachment_too_large")
     digest = hashlib.sha256(data).hexdigest()
     if len(data) != item["size_bytes"] or digest != item["sha256"]:
         raise ValueError("attachment_integrity_mismatch")
