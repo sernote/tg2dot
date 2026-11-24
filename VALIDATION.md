@@ -99,8 +99,8 @@ getFile, HTTP headers и фактически прочитанном поток�
 
 ## Status-budget verification (2026-11-24)
 
-Fresh portable ZIP verification passed: 144 Receiver tests, 704 Sender tests,
-18 Python tests, both builds and artifact validation. New tests cover remaining
+Fresh portable ZIP verification passed: 145 Receiver tests, 704 Sender tests,
+18 Python tests, 7 offline timing CLI tests, both builds and artifact validation. New tests cover remaining
 status budgets after slow calls and replays, expiry, legacy MCP parity, bounded
 transport sanitization, and the real MCP → native entry point with synthetic APIs.
 No production mutation was performed. See [latency baseline](docs/LATENCY-BASELINE.md)
@@ -113,3 +113,12 @@ outcomes, local/native locks and an in-flight final. Existing guards required no
 relaxation. The descriptor/handoff now distinguish routine first begin from diagnosis
 of known uncertainty. The coordinated pre-deploy canary and the counterfactual
 3946 ms eliminated call are recorded separately from uninstrumented wake/orchestration.
+
+Pre-read diagnosis: the actual Receiver MCP entry point reads while callback
+settlement remains pending, without read-side writes/network. A delayed outer
+owner lookup demonstrates time excluded from handler timing. The offline analyzer
+consumes current timing projections, distinguishes original/repeated reads, and
+refuses payload fields; it never labels marker gaps as queue/model-start time.
+No runtime latency fix is claimed without ingress/dispatch evidence. See
+[pre-read diagnostics](docs/PRE-READ-DIAGNOSTICS.md) for the remaining measurement
+boundary and a prepared, unsent escalation brief.

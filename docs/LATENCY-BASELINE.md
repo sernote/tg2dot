@@ -195,3 +195,14 @@ The remaining 6599 ms is uninstrumented orchestration, not proven platform delay
 The 12438 ms callback-to-read gap is untouched and must not be counted as saved.
 No change to begin/keep/final execution speed is claimed. A coordinated follow-up
 canary with direct begin and client observations is needed to verify the saving.
+
+## Follow-up: delay before first read
+
+The canary's 12438 ms gap was further observed as 6663 ms to an automation last-run
+marker and 5775 ms from that marker to read-handler start. This is not a model-start
+or queue trace. The handler's 228 ms excludes Receiver MCP parsing and its outer
+owner lookup, so the entire gap cannot yet be assigned outside this repository.
+A real MCP test confirms read does not await callback settlement; a synthetic slow
+outer lookup demonstrates the timing blind spot. An offline strict-whitelist CLI
+analyzes the existing timing projection without creating traffic or storing first
+reads. See [pre-read diagnosis and escalation plan](PRE-READ-DIAGNOSTICS.md).
