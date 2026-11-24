@@ -38,3 +38,28 @@ test('status history survives disabled UX and detects altered schema or triggers
 test('real generated native status code runs without Node, codecs, fetch, or timers',async t=>{const f=fixture(t),context=vm.createContext({crypto:webcrypto}),cache=new Map();const load=async key=>{if(cache.has(key))return cache.get(key);assert.equal(typeof runtimeSources[key],'string');const m=new vm.SourceTextModule(runtimeSources[key],{context,identifier:key});cache.set(key,m);return m;};const m=await load('lib/dotBridge');await m.link((s,from)=>load(new URL(s,'file:///'+from.identifier+'.js').pathname.slice(1,-3)));await m.evaluate();assert.equal(vm.runInContext('typeof Buffer+":"+typeof process+":"+typeof TextEncoder+":"+typeof TextDecoder+":"+typeof fetch+":"+typeof setTimeout',context),'undefined:undefined:undefined:undefined:undefined:undefined');const run=m.namespace.createRuntime({db:f.db,api:f.api,crypto:webcrypto,now:f.getTime});assert.equal((await run({operation:'begin',args:{kind:'typing'}},f.ctx)).expires_after_seconds,5);const n=f.calls.length;assert.deepEqual(JSON.parse(JSON.stringify(await run({operation:'end',args:{reason:'waiting'}},f.ctx))),{ok:true,state:'waiting',generation:1,telegram_contacted:false});assert.equal(f.calls.length,n);});
 test('status generation SQL rejects non-integer and unsafe successful-end evidence',async t=>{const f=fixture(t);for(const generation of [-1,1.5,9007199254740992])assert.throws(()=>f.sql.prepare("INSERT INTO dot_bridge_indications VALUES('9001:501','finished',?,'draft',0,0,0)").run(generation));assert.equal(f.calls.length,0);});
 test('omitted kind cannot smuggle draft text into an existing typing lease',async t=>{const f=fixture(t);await f.call('begin',{kind:'typing'});f.tick(4000);const n=f.calls.length;assert.equal((await f.call('keep',{text:'Not a typing payload'})).code,'invalid_runtime_arguments');assert.equal(f.calls.length,n);});
+
+test('slow post-read status returns the remaining lease, not a fresh refresh interval', async t => {
+ let f; let slow = true;
+ f = fixture(t, {before: method => {if(method === 'setMessageReaction' && slow) {f.tick(4000);slow=false;}}});
+ const first = await f.call('begin', {kind:'typing'});
+ assert.equal(first.ok,true);
+ assert.equal(first.expires_in_ms,1000);
+ assert.equal(first.refresh_after_ms,0);
+ const refreshed = await f.call('keep');
+ assert.equal(refreshed.expires_in_ms,5000);
+ assert.equal(refreshed.refresh_after_ms,4000);
+ f.tick(1000);
+ const replay = await f.call('begin');
+ assert.equal(replay.expires_in_ms,4000);
+ assert.equal(replay.refresh_after_ms,3000);
+});
+test('late confirmed indicator reports zero remaining lease without reopening it', async t => {
+ let f; f=fixture(t,{before: method => {if(method==='setMessageReaction')f.tick(31000);}});
+ const result=await f.call('begin');
+ assert.equal(result.expires_in_ms,0);
+ assert.equal(result.refresh_after_ms,0);
+ const count=f.calls.length;
+ assert.equal((await f.call('keep')).code,'response_activity_expired');
+ assert.equal(f.calls.length,count);
+});

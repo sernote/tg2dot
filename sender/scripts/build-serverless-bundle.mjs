@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 const read=name=>readFileSync(new URL('../serverless/tgcloud/'+name+'.js',import.meta.url),'utf8');
 const sourceHash=sources=>createHash('sha256').update(JSON.stringify(Object.entries(sources).sort(([a],[b])=>a<b?-1:a>b?1:0))).digest('hex');
 // Fresh-install lineage only. Changes require explicit local config/review, never live rotation.
-const reviewedHash='8958e6719fb33b11af1e97331e95a1f99a1fbb551957798e6a44224178ae20ce';
+const reviewedHash='ef315553161c6c430b366e5ae288187b9e11cf315f92351836079e81bc00db49';
 const reviewed=JSON.parse(readFileSync(new URL('../serverless/reviewed/current.json',import.meta.url),'utf8'));
 assert.equal(reviewed.lineage,'telegram-dot-lite-recovery-v1');assert.equal(reviewed.revision,1);assert.equal(reviewed.source_sha256,reviewedHash);
 const bundleModules={

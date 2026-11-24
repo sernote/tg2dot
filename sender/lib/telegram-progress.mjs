@@ -1,4 +1,4 @@
-import { statusStorageAvailable, readIndication, retainIndicationHistory, transitionIndication, indicationInterval, indicationLifetime } from '../serverless/tgcloud/lib/ux-status.js';
+import { statusStorageAvailable, readIndication, retainIndicationHistory, transitionIndication, indicationInterval, indicationLifetime, indicationBudget } from '../serverless/tgcloud/lib/ux-status.js';
 import { createHash } from 'node:crypto';
 import { telegramApi, telegramBotIdentity, TelegramError } from './telegram.mjs';
 
@@ -91,10 +91,11 @@ export async function runProgressTool(name, args, ctx) {
   if(progress&&now()>=progress.began_at+1800000) {if(bounded)await transition('refresh');return {ok:false,code:'response_activity_expired'};}
   if(prior&&now()>=prior.expires_at)await transition('refresh');
   if(prior&&prior.kind!==kind)return {ok:false,code:'indicator_kind_mismatch',automatic_retry_allowed:false};
-  if (progress && name === 'telegram_begin_response') return { ok: progress.reaction_state === 'sent' && progress.draft_state === 'sent', replayed: true, read_indication: progress.reaction_state, thinking: progress.draft_state, expires_after_seconds: indicationLifetime(kind)/1000 };
+  const budget=()=>indicationBudget(kind,progress.began_at,progress.last_draft_at,now(),prior?.expires_at);
+  if (progress && name === 'telegram_begin_response') return { ok: progress.reaction_state === 'sent' && progress.draft_state === 'sent', replayed: true, read_indication: progress.reaction_state, thinking: progress.draft_state, expires_after_seconds: indicationLifetime(kind)/1000, ...budget() };
   if (progress && progress.draft_state !== 'sent') return { ok: false, code: 'draft_outcome_uncertain', thinking: progress.draft_state === 'sending' ? 'ambiguous' : progress.draft_state, automatic_retry_allowed: false };
   const interval=indicationInterval(kind);
-  if (progress && now() - progress.last_draft_at < interval) return { ok: true, replayed: true, refresh_after_ms: interval - (now() - progress.last_draft_at) };
+  if (progress && now() - progress.last_draft_at < interval) return { ok: true, replayed: true, ...budget() };
   const bot = await telegramBotIdentity(token, fetcher);
   if (bot.id !== bound.bot_id) return { ok: false, code: 'bot_identity_changed' };
   await current();
@@ -108,7 +109,8 @@ export async function runProgressTool(name, args, ctx) {
   };
   if (starting) await db.prepare("INSERT INTO telegram_bridge_progress (event_key,user_id,began_at,reaction_state,draft_state,last_draft_at) VALUES (?,?,?,'sending','not_started',0)").bind(eventKey, userId, now()).run();
   await current();
-  await db.prepare("UPDATE telegram_bridge_progress SET draft_state='sending',last_draft_at=? WHERE event_key=? AND user_id=?").bind(now(), eventKey, userId).run();
+  const sentAt=now();
+  await db.prepare("UPDATE telegram_bridge_progress SET draft_state='sending',last_draft_at=? WHERE event_key=? AND user_id=?").bind(sentAt, eventKey, userId).run();
   const markRead = async () => {
     if (!starting) return progress.reaction_state;
     let state = 'ambiguous';
@@ -135,5 +137,5 @@ export async function runProgressTool(name, args, ctx) {
   const failed = results.find(result => result.status === 'rejected');
   if (failed) throw failed.reason;
   const [reactionState, draftState] = results.map(result => result.value);
-  return { ok: reactionState === 'sent' && draftState === 'sent', replayed: false, read_indication: reactionState, thinking: draftState, expires_after_seconds: indicationLifetime(kind)/1000 };
+  return { ok: reactionState === 'sent' && draftState === 'sent', replayed: false, read_indication: reactionState, thinking: draftState, expires_after_seconds: indicationLifetime(kind)/1000, ...indicationBudget(kind,progress?.began_at??sentAt,sentAt,now(),lease?.expires_at) };
 }

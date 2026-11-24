@@ -1,4 +1,4 @@
-import { statusStorageAvailable, readIndication, retainIndicationHistory, transitionIndication, indicationInterval, indicationLifetime } from './ux-status.js';
+import { statusStorageAvailable, readIndication, retainIndicationHistory, transitionIndication, indicationInterval, indicationLifetime, indicationBudget } from './ux-status.js';
 import { validateReceiptV2, validateContent, validateQuestion, validateRoute, canonicalJson, compilePayload, returnedReplyTargetMatches } from './ux-contract.js';
 import { prepareQuestion, confirmQuestion } from './ux-questions.js';
 import { chooseWireContent, projectReturnedRich, projectQuestionContent } from './ux-rich.js';
@@ -533,10 +533,11 @@ export function createRuntime({ db, api, BotApiError, crypto = globalThis.crypto
     if (existing && now() >= existing.began_at+1800000) {if(bounded)await transition(eventKey,'refresh',kind);return fail('response_activity_expired');}
     if(prior && now()>=prior.expires_at)await transition(eventKey,'refresh',kind);
     if(prior && prior.kind!==kind)return fail('indicator_kind_mismatch');
-    if (existing && operation === 'begin') return { ok: existing.reaction_state === 'sent' && existing.draft_state === 'sent', replayed: true, read_indication: normalizeState(existing.reaction_state), thinking: normalizeState(existing.draft_state), expires_after_seconds: indicationLifetime(kind)/1000, automatic_retry_allowed: false };
+    const budget=()=>indicationBudget(kind,existing.began_at,existing.last_draft_at,now(),prior?.expires_at);
+    if (existing && operation === 'begin') return { ok: existing.reaction_state === 'sent' && existing.draft_state === 'sent', replayed: true, read_indication: normalizeState(existing.reaction_state), thinking: normalizeState(existing.draft_state), expires_after_seconds: indicationLifetime(kind)/1000, ...budget(), automatic_retry_allowed: false };
     if (existing && existing.draft_state !== 'sent') return { ...fail('draft_outcome_uncertain'), thinking: normalizeState(existing.draft_state) };
     const interval=indicationInterval(kind);
-    if (existing && now() - existing.last_draft_at < interval) return { ok: true, replayed: true, refresh_after_ms: interval - (now() - existing.last_draft_at), automatic_retry_allowed: false };
+    if (existing && now() - existing.last_draft_at < interval) return { ok: true, replayed: true, ...budget(), automatic_retry_allowed: false };
     await verifyBot(config); await stillEnabled(config); await current();
     const starting = !existing;
     const text = has(args, 'text') ? args.text : (existing?.last_draft_text ?? '');
@@ -549,7 +550,8 @@ export function createRuntime({ db, api, BotApiError, crypto = globalThis.crypto
     };
     if (starting) await run("INSERT INTO dot_bridge_progress (event_key,owner_id,began_at,reaction_state,draft_state,last_draft_at) VALUES (?,?,?,'sending','not_started',0)", eventKey, config.owner_id, now());
     await current();
-    await run("UPDATE dot_bridge_progress SET draft_state='sending',last_draft_at=? WHERE event_key=?", now(), eventKey);
+    const sentAt=now();
+    await run("UPDATE dot_bridge_progress SET draft_state='sending',last_draft_at=? WHERE event_key=?", sentAt, eventKey);
     const markRead = async () => {
       if (!starting) return existing.reaction_state;
       let state = 'ambiguous';
@@ -574,7 +576,7 @@ export function createRuntime({ db, api, BotApiError, crypto = globalThis.crypto
     const failed = results.find(result => result.status === 'rejected');
     if (failed) throw failed.reason;
     const [read, draft] = results.map(result => result.value);
-    return { ok: read === 'sent' && draft === 'sent', replayed: false, read_indication: normalizeState(read), thinking: normalizeState(draft), expires_after_seconds: indicationLifetime(kind)/1000, automatic_retry_allowed: false };
+    return { ok: read === 'sent' && draft === 'sent', replayed: false, read_indication: normalizeState(read), thinking: normalizeState(draft), expires_after_seconds: indicationLifetime(kind)/1000, ...indicationBudget(kind,existing?.began_at??sentAt,sentAt,now(),lease?.expires_at), automatic_retry_allowed: false };
   }
 
   async function status(args, config, proof) {

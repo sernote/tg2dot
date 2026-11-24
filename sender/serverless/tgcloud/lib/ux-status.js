@@ -12,6 +12,13 @@ export const STATUS_SCHEMA = Object.freeze({name:'dot_bridge_indications',sql:`C
 )`});
 export const indicationLifetime = kind => kind === 'typing' ? 5000 : 30000;
 export const indicationInterval = kind => kind === 'typing' ? 4000 : 15000;
+// Budget at runtime response construction, not Telegram client visibility.
+// An API acknowledgement does not restart the lease or authorize a late refresh.
+export function indicationBudget(kind,beganAt,lastDraftAt,now,expiresAt) {
+ const expiry=Math.min(expiresAt??lastDraftAt+indicationLifetime(kind),beganAt+1800000);
+ const expires_in_ms=Math.max(0,expiry-now);
+ return {expires_in_ms,refresh_after_ms:expires_in_ms===0?0:Math.max(0,lastDraftAt+indicationInterval(kind)-now)};
+}
 const fail = code => {throw Error(code);};
 const projection = row => ({state:row.state,generation:row.generation,expires_at:row.expires_at});
 export async function statusStorageAvailable(db) {

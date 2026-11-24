@@ -48,8 +48,8 @@ bytes: порядок, timestamp, permissions и compression заданы явн
 Новая установка: native revision 0 → lineage `telegram-dot-lite-recovery-v1`, revision 1.
 Native installation map: 22 модуля; полный reviewed pool: 27.
 Unconfigured pool SHA-256:
-`8958e6719fb33b11af1e97331e95a1f99a1fbb551957798e6a44224178ae20ce`.
-Generated bundle: 235131 bytes. Конфигуратор меняет digest для нового Receiver origin;
+`ef315553161c6c430b366e5ae288187b9e11cf315f92351836079e81bc00db49`.
+Generated bundle: 235825 bytes. Конфигуратор меняет digest для нового Receiver origin;
 это собственный portable pin, не журнал или migration другой установки.
 
 ## Сквозные сценарии и пределы доказательств
@@ -96,3 +96,13 @@ getFile, HTTP headers и фактически прочитанном поток�
 Локальный ASR не входит в этот репозиторий. Инструкция задаёт предел 1200 секунд,
 но наличие модели, её целостность, фактическое распознавание и ресурсные пределы
 проверяются в среде владельца. Здесь голосовые пользователя не расшифровывались.
+
+## Status-budget verification (2026-11-24)
+
+Fresh portable ZIP verification passed: 144 Receiver tests, 701 Sender tests,
+18 Python tests, both builds and artifact validation. New tests cover remaining
+status budgets after slow calls and replays, expiry, legacy MCP parity, bounded
+transport sanitization, and the real MCP → native entry point with synthetic APIs.
+No production mutation was performed. See [latency baseline](docs/LATENCY-BASELINE.md)
+for before/after fixture measurements, supplied live read-only samples, and what
+remains unmeasured. No live speedup or immediate client-side removal is claimed.

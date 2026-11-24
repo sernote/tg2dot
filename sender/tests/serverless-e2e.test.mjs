@@ -8,7 +8,7 @@ import {handleMcp} from '../lib/probe.mjs';
 import {nativeSources} from '../lib/serverless-runtime-bundle.mjs';
 import {bridgeReceiverUrl} from '../lib/telegram-bridge-config.mjs';
 const token='app123:synthetic_management_secret_only',secret='synthetic_webhook_secret_0123456789abcdef',botToken='9001:'+'synthetic'.repeat(5);
-function fixture(t,{rejectReaction=false}={}){
+function fixture(t,{rejectReaction=false,beforeApi}={}){
  const f=database(),native=new DatabaseSync(':memory:');t.after(()=>{f.sql.close();native.close();});
  f.sql.prepare('INSERT INTO probe_owner VALUES(1,?)').run('owner');f.sql.prepare('INSERT INTO telegram_binding VALUES(1,?,?,?,?,?,?,?,?)').run('owner',9001,101,101,1,1,'fixture',1);
  f.sql.prepare('INSERT INTO telegram_bridge_config VALUES(1,?,?,?,?)').run('owner',bridgeReceiverUrl,createHash('sha256').update(secret).digest('hex'),1);
@@ -17,7 +17,7 @@ function fixture(t,{rejectReaction=false}={}){
  const calls=[],legacyCalls=[],runs=[];let loseNext=false,policy='active';
  const db={async get(q,p={}){return native.prepare(q).get(p)??null;},async all(q,p={}){return native.prepare(q).all(p);},async run(q,p={}){const r=native.prepare(q).run(p);return {rowsAffected:Number(r.changes),lastInsertRowid:Number(r.lastInsertRowid),rows:[]};}};
  class BotApiError extends Error{constructor(code){super('synthetic Telegram rejection');this.code=code;}}
- const api=Object.fromEntries(['getMe','sendMessage','editMessageText','setMessageReaction','sendMessageDraft'].map(method=>[method,async args=>{calls.push({method,args});if(method==='setMessageReaction'&&rejectReaction)throw new BotApiError(400);if(method==='getMe')return {id:9001,is_bot:true};if(['setMessageReaction','sendMessageDraft'].includes(method))return true;return {message_id:args.message_id??701,chat:{id:101,type:'private'},text:args.text};}]));
+ const api=Object.fromEntries(['getMe','sendMessage','editMessageText','setMessageReaction','sendMessageDraft'].map(method=>[method,async args=>{calls.push({method,args});await beforeApi?.(method);if(method==='setMessageReaction'&&rejectReaction)throw new BotApiError(400);if(method==='getMe')return {id:9001,is_bot:true};if(['setMessageReaction','sendMessageDraft'].includes(method))return true;return {message_id:args.message_id??701,chat:{id:101,type:'private'},text:args.text};}]));
  const fetcher=async(url,init)=>{
   if(url.endsWith('/manage/get')){projectReads.push(url);assert.equal(init.method,'GET');return projectUnavailable?new Response(null,{status:503}):Response.json({ok:true,result:{revision:1,canonical_modules:projectSources}});}
   assert.equal(url,'https://cloud.telegram.org/app123/manage/run');assert.equal(init.method,'POST');assert.equal(init.redirect,'manual');
@@ -102,4 +102,35 @@ test('finished native state dominates end waiting after lost ACK and permits a d
  assert.equal((await f.call('telegram_complete_bridge_request',{receipt,text:'Authorized completion'})).status,'sent');
  assert.equal(f.calls.filter(c=>c.method==='editMessageText').length,1);
  assert.equal(f.runs.filter(op=>op==='end').length,1);assert.equal(f.legacyCalls.length,0);
+});
+
+test('MCP native status exposes budget through sanitizer; local stage baseline contains no payloads',async t=>{
+ const samples=[];let stages=[],measure=false;
+ const f=fixture(t,{beforeApi:async method=>{
+  if(!measure)return;
+  stages.push({method,at:performance.now()});
+  await new Promise(r=>setTimeout(r,method==='getMe'?10:method==='setMessageReaction'?30:20));
+ }});
+ await f.call('telegram_reply_to_bridge',{receipt:f.receipt(801),text:'Synthetic setup'});
+ f.deployed();
+ const {STATUS_SCHEMA}=await import('../serverless/tgcloud/lib/ux-status.js');
+ f.native.exec(STATUS_SCHEMA.sql);
+ for(let i=0;i<5;i++){
+  stages=[];measure=true;const start=performance.now();
+  const result=await f.call('telegram_begin_response',{receipt:f.receipt(810+i),text:'Synthetic work'});
+  const finish=performance.now();measure=false;
+  assert.equal(result.ok,true);
+  assert.ok(result.expires_in_ms>0&&result.expires_in_ms<=30000);
+  assert.ok(result.refresh_after_ms>=0&&result.refresh_after_ms<=15000);
+  assert.deepEqual(stages.map(s=>s.method),['getMe','setMessageReaction','sendMessageDraft']);
+  samples.push({before_identity_ms:stages[0].at-start,identity_ms:stages[1].at-stages[0].at,
+   indicator_launch_gap_ms:stages[2].at-stages[1].at,indicator_and_return_ms:finish-stages[1].at,total_ms:finish-start});
+ }
+ const summary=Object.fromEntries(Object.keys(samples[0]).map(key=>{
+  const values=samples.map(s=>s[key]).sort((a,b)=>a-b);
+  return [key,{min:+values[0].toFixed(2),median:+values[2].toFixed(2),max:+values[4].toFixed(2)}];
+ }));
+ t.diagnostic(JSON.stringify({scope:'local_MCP_native_fixture_not_live_Telegram',samples:5,injected_api_ms:{identity:10,reaction:30,draft:20},metrics:summary}));
+ assert.equal(f.projectReads.length,5);
+ assert.equal(f.legacyCalls.length,0);
 });
