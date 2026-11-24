@@ -127,3 +127,71 @@ with that uncertainty. Collect multiple coordinated runs before making percentil
 claims. Retries, late calls, tool failures, deduplication and ordering are tested
 locally, not induced in the owner's private Telegram. Never send tests on the
 owner's behalf or enable a scheduler to obtain these measurements.
+
+## Coordinated live canary before deployment of this PR
+
+The coordinating thread supplied one agreed canary on 2026-11-24. No traffic was
+created by the repository task. Durations in milliseconds:
+
+| Segment | Observed duration | Scope |
+|---|---:|---|
+| Callback HTTP | 852 | Receiver HTTP |
+| First callback acceptance → read handler start | 12438 | Cross-stage gap, not isolated wake time |
+| Read handler | 228 | Server processing |
+| Read tool wall | 671 | Tool invocation through return |
+| Separate request_status preflight | 3946 | Tool wall |
+| Read return → begin invocation | 10545 | Includes preflight and orchestration |
+| Begin | 9008 / 3647 | Wall / Sender processing |
+| Keep | 4975 / 1867 | Wall / Sender processing |
+| Final reply | 8678 / 3131 | Wall / Sender processing |
+
+Telegram accepted reaction, draft, keep and final; actual client visibility was
+not confirmed. Wall minus Sender processing is 5361 ms for begin, 3108 ms for
+keep and 5547 ms for final. These residuals are not an identified network or
+platform defect; the intervening components were not instrumented.
+
+### Remove the redundant caller preflight, retain internal checks
+
+No production state-machine optimization is necessary for a normal first begin.
+The public MCP description and agent handoff now explicitly allow direct begin
+after the exact event is read and verified. Do not call request_status routinely
+just to authorize begin. Known ambiguous outcomes still require diagnosis and
+must not be blindly retried. Internal transport reconciliation is retained; this
+is not removal of getMe, route admission, signature checks or ownership locks.
+
+Code audit and MCP → native tests establish the relevant boundaries:
+
+- Sender authenticates the owner and checks the active binding and HMAC receipt;
+  choice sources are excluded. The caller cannot supply an arbitrary destination.
+- The Sender event lock serializes mutations. Native-owned keys retain their
+  transport journal and cannot fall through to legacy. Unknown transport outcomes
+  remain fenced; internal status reconciliation is not send authority.
+- Native validates the management binding and proof, admits the signed route from
+  the inbox and topic registry, and acquires its own event lock. Under that lock,
+  reply attempts, terminal/expired indications and progress outcomes are checked
+  before identity verification and indication calls. Identity/config and lease
+  ownership are rechecked before effects. Legacy performs corresponding event
+  checks; v2 topics cannot fall through to legacy.
+- New MCP cases cover fresh direct begin, existing final, lost reply ACK, waiting,
+  finished, local/native locks, lost begin ACK, tampered signature, wrong signed
+  owner/topic, closed topic, choice rejection, and a concurrent in-flight final.
+  Rejected cases issue no additional Telegram API call; fresh cases run begin
+  without an extra status operation. Existing legacy and native lifecycle tests
+  cover the equivalent fences and failed/ambiguous progress.
+
+The atomic guarantee is serialization of same-event operations and durable
+outcome checks, not a distributed transaction across topic configuration and
+Telegram. Route admission and remote API delivery cannot be made one ACID
+transaction by adding a preceding read-only status. No global atomicity or
+cancellation of an already in-flight API is claimed.
+
+### Isolated saving, not a post-change measurement
+
+Removing the separate preflight eliminates one serial tool invocation. Its
+observed cost in this canary was 3946 ms. Holding every other duration constant,
+the read-to-begin interval would be 10545 − 3946 = 6599 ms. This is a counterfactual
+for this single run, not a measured after-result, guaranteed saving, or percentile.
+The remaining 6599 ms is uninstrumented orchestration, not proven platform delay.
+The 12438 ms callback-to-read gap is untouched and must not be counted as saved.
+No change to begin/keep/final execution speed is claimed. A coordinated follow-up
+canary with direct begin and client observations is needed to verify the saving.

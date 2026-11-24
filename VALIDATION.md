@@ -99,10 +99,17 @@ getFile, HTTP headers и фактически прочитанном поток�
 
 ## Status-budget verification (2026-11-24)
 
-Fresh portable ZIP verification passed: 144 Receiver tests, 701 Sender tests,
+Fresh portable ZIP verification passed: 144 Receiver tests, 704 Sender tests,
 18 Python tests, both builds and artifact validation. New tests cover remaining
 status budgets after slow calls and replays, expiry, legacy MCP parity, bounded
 transport sanitization, and the real MCP → native entry point with synthetic APIs.
 No production mutation was performed. See [latency baseline](docs/LATENCY-BASELINE.md)
 for before/after fixture measurements, supplied live read-only samples, and what
 remains unmeasured. No live speedup or immediate client-side removal is claimed.
+
+Follow-up: direct begin without a caller status preflight is covered through MCP
+for signed topic admission, owner/signature/source rejection, terminal and uncertain
+outcomes, local/native locks and an in-flight final. Existing guards required no
+relaxation. The descriptor/handoff now distinguish routine first begin from diagnosis
+of known uncertainty. The coordinated pre-deploy canary and the counterfactual
+3946 ms eliminated call are recorded separately from uninstrumented wake/orchestration.
