@@ -97,38 +97,25 @@ getFile, HTTP headers и фактически прочитанном поток�
 но наличие модели, её целостность, фактическое распознавание и ресурсные пределы
 проверяются в среде владельца. Здесь голосовые пользователя не расшифровывались.
 
-## Status-budget verification (2026-11-24)
+## Status budgets and Receiver timing
 
-Fresh portable ZIP verification passed: 146 Receiver tests, 704 Sender tests,
-18 Python tests, 9 offline timing CLI tests, both builds and artifact validation. New tests cover remaining
-status budgets after slow calls and replays, expiry, legacy MCP parity, bounded
-transport sanitization, and the real MCP → native entry point with synthetic APIs.
-No production mutation was performed. See [latency baseline](docs/LATENCY-BASELINE.md)
-for before/after fixture measurements, supplied live read-only samples, and what
-remains unmeasured. No live speedup or immediate client-side removal is claimed.
+Portable release verification covers both builds, artifact validation, 146 Receiver,
+704 Sender, 18 Python and 9 offline timing CLI tests.
 
-Follow-up: direct begin without a caller status preflight is covered through MCP
-for signed topic admission, owner/signature/source rejection, terminal and uncertain
-outcomes, local/native locks and an in-flight final. Existing guards required no
-relaxation. The descriptor/handoff now distinguish routine first begin from diagnosis
-of known uncertainty. The coordinated pre-deploy canary and the counterfactual
-3946 ms eliminated call are recorded separately from uninstrumented wake/orchestration.
+Status tests cover remaining budgets after slow calls/replays, expiry, legacy MCP
+parity and bounded transport sanitization. The MCP-to-native path verifies direct
+begin admission and rejection for invalid owner/signature/source, terminal or
+uncertain outcomes, locks and an in-flight final. No guards are bypassed.
 
-Pre-read diagnosis: the actual Receiver MCP entry point reads while callback
-settlement remains pending, without read-side writes/network. A delayed outer
-owner lookup demonstrates time excluded from handler timing. The offline analyzer
-consumes current timing projections, distinguishes original/repeated reads, and
-refuses payload fields; it never labels marker gaps as queue/model-start time.
-No runtime latency fix is claimed without ingress/dispatch evidence. See
-[pre-read diagnostics](docs/PRE-READ-DIAGNOSTICS.md) for the remaining measurement
-boundary and a prepared, unsent escalation brief.
+Receiver MCP tests verify reads during pending callback settlement, unchanged
+state/receipts across repeated reads, and separate body-read, outer-owner lookup
+and read-handler intervals with injected delays and a backwards wall clock.
+Miniflare Worker/D1 tests check the numeric timing contract. Authentication,
+input, storage and unavailable-read failures, and disabled choice, expose no new
+metrics. Invalid clock samples do not break an otherwise authorized read.
 
-MCP invocation instrumentation (2026-11-25): red/green through handleMcp verifies
-120 ms body-read, 5775 ms outer-owner and 228 ms read-call intervals independently
-of a backwards wall clock. Actual Miniflare Worker/D1 verifies the numeric scope.
-Auth/input/storage/unavailable-read/disabled-choice failures expose no new metrics;
-failed clock samples do not break authorized success. The old timing contract and
-all state/authorization checks remain. The offline parser accepts old input and
-strictly validates the optional sibling. No live measurements or installed-version
-compatibility check was performed; UPGRADE.md distinguishes supported Sites
-publication mechanics from the still-required installation-specific review.
+The offline analyzer accepts old timing projections and the optional MCP block,
+rejects payload fields, and distinguishes original reads from repeated reads.
+These synthetic checks do not measure hosted dispatch latency or Telegram client
+visibility. See [timing reference](docs/PRE-READ-DIAGNOSTICS.md) and
+[status lifecycle](docs/STATUS-LIFECYCLE.md).
