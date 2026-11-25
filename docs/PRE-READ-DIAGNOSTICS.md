@@ -201,3 +201,81 @@ lookup is evidence to profile that query; a large entry→read remainder include
 body arrival/parsing/checks. A large pre-entry gap still requires platform/tool
 transport trace boundaries before assigning queue/model-start time. No current
 live value for this new block exists; no blind latency optimization was made.
+
+## Follow-up with deployed minimal timing (2026-11-25)
+
+The operator subsequently reported four original reads after installing minimal
+Receiver instrumentation. This supersedes the earlier absence of live boundary
+values; it does not verify that the full PR was deployed:
+
+| Sample | Callback accepted → MCP entry, observed ms | Reported in-Receiver ms |
+| --- | ---: | ---: |
+| 1 | 10290 | 76 |
+| 2 | 11315 | 60 |
+| 3 | 9935 | 42 |
+| 4 | 13445 | 89 |
+
+One observation split the external interval into 4529 ms before the automation
+last-run marker, 5346 ms from that marker to the read invocation, and approximately
+415 ms from invocation to MCP entry. These are approximate wall-clock comparisons,
+not queue/model-start/network traces. Four samples do not establish a percentile
+or a cause. The measured large interval precedes handleMcp; optimizing its owner
+lookup cannot directly remove that interval.
+
+Read-only inspection of the existing automation through supported peek found
+that its instructions already require read as the first work action and preserve
+shared conversation context and event order. The detailed run/result were absent
+and delivery status unknown; that does not mean no run occurred. Accessible
+subscription/automation schemas expose no batching window, execution profile or
+priority control. The run-in-current-thread option is not documented as a latency
+control. No configuration was changed.
+
+The [official MCP Events documentation](https://developers.openai.com/plugins/build/mcp-events)
+describes asynchronous processing after HTTP 2xx and possible grouping of events
+by task batching settings. It does not establish that batching caused these
+observations or document a fast-dispatch control available through these tools.
+Changing thread/context or using an unrelated API service tier would not be a
+verified compatible optimization. No runtime speed fix is justified by this trace.
+
+### Separate message-date interval
+
+The reported roughly four seconds from Telegram message.date to callback start
+belongs to an earlier segment. The analyzer now accepts optional
+`telegram_message_date_s`, a nonnegative safe integer in Unix seconds, alongside
+the existing projection. It reports `message_date_to_callback_start_observed_ms`,
+`message_date_resolution_ms: 1000` and `pre_callback_components_measured: false`.
+Missing callback start yields null. Negative differences remain visible; no clock
+alignment is assumed. The Telegram clock is separate from the Receiver clock;
+second precision alone is not a complete error bound. The platform/Receiver clock
+bound supplied for marker comparisons does not bound this Telegram comparison.
+
+Source review shows ingress persists an admitted native inbox item and immediately
+calls delivery continuation. Continuation's time budget limits additional work;
+it is not a fixed sleep. Relay checks, terminal repairs/reconciliation, per-scope
+FIFO, leases and retry eligibility precede delivery. Their contribution has not
+been measured. Removing these protections would risk order and correctness.
+Receiver callback-start timing is before signedPost, so it includes callback
+preflight rather than measuring socket start. Stored received_at has second
+precision and is after admission; native created_at is also not an ingress trace.
+Existing exposed timestamps cannot isolate Telegram transport, runtime activation,
+admission, queue wait and signed Receiver ingress within this earlier segment.
+
+### Minimal next diagnostic / unsent escalation
+
+Use one next naturally occurring, explicitly coordinated original event; create
+no synthetic owner traffic. Preserve only numeric projected timing, original-read
+provenance and clock-bound qualifications. Request through an authorized private
+support path a correlated trace of callback receipt, effective batching/rate
+admission, dispatch/run start, read-tool invocation and tool transport ingress.
+Ask whether a supported configurable dispatch mode preserves the same conversation
+context, FIFO/deduplication and authenticated owner/topic routing. The last-run
+marker alone cannot answer this. This repository task sends no escalation.
+
+Investigate the earlier segment separately: first determine whether supported
+runtime observability exposes arrival/admission and first relay-attempt boundaries.
+If unavailable, propose a separately reviewed numeric-only monotonic measurement
+for that invocation, returned only through an authorized diagnostic path, before
+adding it. Do not scrape raw pending payloads or infer those boundaries from
+created_at. Keep Telegram date precision and cross-clock uncertainty explicit.
+Until those boundaries exist, neither the four-second interval nor the larger
+pre-MCP interval supports attributing a specific delay to repository code.

@@ -100,7 +100,7 @@ getFile, HTTP headers и фактически прочитанном поток�
 ## Status-budget verification (2026-11-24)
 
 Fresh portable ZIP verification passed: 146 Receiver tests, 704 Sender tests,
-18 Python tests, 8 offline timing CLI tests, both builds and artifact validation. New tests cover remaining
+18 Python tests, 9 offline timing CLI tests, both builds and artifact validation. New tests cover remaining
 status budgets after slow calls and replays, expiry, legacy MCP parity, bounded
 transport sanitization, and the real MCP → native entry point with synthetic APIs.
 No production mutation was performed. See [latency baseline](docs/LATENCY-BASELINE.md)

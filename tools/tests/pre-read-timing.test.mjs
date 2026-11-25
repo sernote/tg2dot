@@ -58,3 +58,15 @@ test('optional MCP boundary separates observed pre-entry gap from monotonic wrap
  assert.equal(JSON.stringify(result).includes(String(mcp_timing.entry_at_ms)),false);
  for(const extra of [{...mcp_timing,secret:'private'}, {...mcp_timing,outer_owner_lookup_ms:500}, {...mcp_timing,read_handler_call_ms:-1}, {...mcp_timing,entry_to_read_return_ms:1000}])assert.throws(()=>analyze({...sample(),mcp_timing:extra}));
 });
+
+test('message-date to callback interval stays separate from accepted-to-read and reports precision',()=>{
+ const value={...sample(),telegram_message_date_s:(base-4000)/1000};
+ const result=analyze(value);
+ assert.equal(result.message_date_to_callback_start_observed_ms,4000);
+ assert.equal(result.message_date_resolution_ms,1000);
+ assert.equal(result.pre_callback_components_measured,false);
+ assert.equal(result.acceptance_to_read_observed_ms,12438);
+ value.timing.callback_attempt_started_at_ms=null;
+ assert.equal(analyze(value).message_date_to_callback_start_observed_ms,null);
+ for(const telegram_message_date_s of [-1,1.5,'123',Number.MAX_SAFE_INTEGER])assert.throws(()=>analyze({...sample(),telegram_message_date_s}));
+});
