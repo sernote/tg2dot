@@ -253,20 +253,50 @@ test('MCP read does not wait for callback settlement and repeated reads do not p
   assert.equal(report.original_read_gap_available,false);assert.equal(report.queue_time_measured,false);
   assert.equal(report.acceptance_to_read_observed_ms,null); // HTTP headers arrived, settlement not yet persisted.
   assert.equal(repeat.receipt,first.receipt);
-  const beforeWrapper=time;
+  const beforeWrapper=time;let monotonic=0;
   const delayedEnv={...env,DB:{prepare(query){
    const statement=env.DB.prepare(query);
-   if(query==='SELECT user_id, bound_at, bootstrap_sealed FROM receiver_owner WHERE singleton = 1')return {async first(){time+=5775;return statement.first();}};
+   if(query==='SELECT user_id, bound_at, bootstrap_sealed FROM receiver_owner WHERE singleton = 1')return {async first(){time-=9000;monotonic+=5775;return statement.first();}};
+   if(query==='SELECT * FROM telegram_updates WHERE event_id=? AND user_id=?')return {bind(...args){const bound=statement.bind(...args);return {async first(){monotonic+=228;time+=228;return bound.first();}};}};
    return statement;
   }}};
-  const wrapped=(await (await handleMcp(rpc('tools/call',{name:'read_bridge_message',arguments:{event_id:before.event_id}},'new-site-owner'),delayedEnv,{events:{now}})).json()).result.structuredContent;
+  const request=rpc('tools/call',{name:'read_bridge_message',arguments:{event_id:before.event_id}},'new-site-owner');
+  const raw=JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'read_bridge_message',arguments:{event_id:before.event_id}}});
+  const delayedRequest=new Request(request.url,{method:'POST',headers:request.headers,duplex:'half',body:new ReadableStream({pull(controller){monotonic+=120;time+=120;controller.enqueue(new TextEncoder().encode(raw));controller.close();}})});
+  const wrapped=(await (await handleMcp(delayedRequest,delayedEnv,{events:{now},timingClock:{wallNow:now,monotonicNow:()=>monotonic}})).json()).result.structuredContent;
   assert.equal(wrapped.ok,true);
-  assert.equal(wrapped.timing.read_started_at_ms-beforeWrapper,5775);
-  assert.equal(wrapped.timing.read_finished_at_ms-wrapped.timing.read_started_at_ms,0);
+  assert.equal(wrapped.timing.read_started_at_ms-beforeWrapper,-8880);
+  assert.deepEqual(wrapped.mcp_timing,{scope:'receiver_mcp_invocation_v1',entry_at_ms:beforeWrapper,entry_to_read_start_ms:5895,outer_owner_lookup_ms:5775,read_handler_call_ms:228,entry_to_read_return_ms:6123});
+  assert.equal(wrapped.timing.read_finished_at_ms-wrapped.timing.read_started_at_ms,228);
+  const instrumented=analyze({timing:wrapped.timing,mcp_timing:wrapped.mcp_timing,read_observation:'original'});
+  assert.equal(instrumented.receiver_wrapper_ingress_measured,true);
+  assert.equal(instrumented.mcp_invocation.pre_read_other_ms,120);
+  const missingClock=(await (await handleMcp(rpc('tools/call',{name:'read_bridge_message',arguments:{event_id:before.event_id}},'new-site-owner'),env,{events:{now},timingClock:{wallNow(){throw Error('clock fixture');},monotonicNow:()=>NaN}})).json()).result.structuredContent;
+  assert.equal(missingClock.ok,true);assert.equal(Object.hasOwn(missingClock,'mcp_timing'),false);
   // Existing handler timing excludes request parsing and the outer owner lookup.
 
   assert.deepEqual(sql.prepare('SELECT * FROM telegram_updates WHERE update_id=31').get(),before);
   assert.equal(calls,2); // Verification + callback only, no network on either read.
  }finally{release.resolve();await pending;}
  assert.equal(sql.prepare('SELECT state FROM telegram_updates WHERE update_id=31').get().state,'accepted');
+});
+
+test('MCP invocation timing is absent on auth/input/storage/read failures and disabled choice',async t=>{
+ const {env,sql}=await ownerEnv();t.after(()=>sql.close());
+ const opts={timingClock:{wallNow:()=>123456789,monotonicNow:()=>1}};
+ const valid={event_id:'evt_tg_'+'a'.repeat(64)};
+ for(const [name,args,user] of [
+  ['read_bridge_message',valid,undefined],['read_bridge_message',valid,'other'],
+  ['read_bridge_message',{event_id:'invalid'},'new-site-owner'],
+  ['read_bridge_message',valid,'new-site-owner'],['read_bridge_choice',valid,'new-site-owner'],
+  ['receiver_status',{},'new-site-owner']]){
+  const value=await (await handleMcp(rpc('tools/call',{name,arguments:args},user),env,opts)).json();
+  assert.equal(JSON.stringify(value).includes('mcp_timing'),false);
+  assert.equal(JSON.stringify(value).includes('123456789'),false);
+ }
+ const broken={...env,DB:{prepare(){throw Error('private storage fixture');}}};
+ const failure=await handleMcp(rpc('tools/call',{name:'read_bridge_message',arguments:valid},'new-site-owner'),broken,opts);
+ assert.equal(failure.status,503);assert.equal((await failure.text()).includes('mcp_timing'),false);
+ const malformed=new Request('https://receiver.test/mcp',{method:'POST',headers:{'content-type':'application/json'},body:'{'});
+ const bad=await handleMcp(malformed,env,opts);assert.equal(bad.status,400);assert.equal((await bad.text()).includes('mcp_timing'),false);
 });

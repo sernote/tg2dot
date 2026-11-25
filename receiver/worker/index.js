@@ -42,7 +42,19 @@ async function boundedJson(request, max = 65_536) {
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
   try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch { throw { status: 400 }; }
 }
-export async function handleMcp(request, env, { privateBootstrapBuild = PRIVATE_BOOTSTRAP_BUILD, events = {} } = {}) {
+// Clock injection is an internal test dependency, never an MCP argument.
+const mcpClock = { wallNow: () => Date.now(), monotonicNow: () => performance.now() };
+const clockSample = read => { try { const value=read();return Number.isFinite(value)&&value>=0?value:null; } catch { return null; } };
+function readInvocationTiming(entryWall, entry, ownerStart, ownerEnd, readStart, readEnd) {
+  const points=[entry,ownerStart,ownerEnd,readStart,readEnd];
+  if(!Number.isSafeInteger(entryWall)||points.some((p,i)=>p===null||(i>0&&p<points[i-1])))return null;
+  const elapsed=(end,start)=>Math.round(end-start);
+  return {scope:'receiver_mcp_invocation_v1',entry_at_ms:entryWall,
+    entry_to_read_start_ms:elapsed(readStart,entry),outer_owner_lookup_ms:elapsed(ownerEnd,ownerStart),
+    read_handler_call_ms:elapsed(readEnd,readStart),entry_to_read_return_ms:elapsed(readEnd,entry)};
+}
+export async function handleMcp(request, env, { privateBootstrapBuild = PRIVATE_BOOTSTRAP_BUILD, events = {}, timingClock = mcpClock } = {}) {
+  const entry=clockSample(()=>timingClock.monotonicNow()),entryWall=clockSample(()=>timingClock.wallNow());
   if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
   let body;
   try { body = await boundedJson(request); } catch (e) { return rpcError(null, -32700, 'Invalid request body', e.status || 400); }
@@ -74,13 +86,20 @@ export async function handleMcp(request, env, { privateBootstrapBuild = PRIVATE_
       if (owner?.user_id !== userId || owner.bootstrap_sealed !== 1) return rpcError(body.id, -32003, 'Receiver owner authorization required', 403);
       return ok(toolResult({ owner_bound: true, bootstrap_sealed: true, intake_enabled: false }));
     }
+    const ownerStart=clockSample(()=>timingClock.monotonicNow());
     const owner = await ownerRow(env);
+    const ownerEnd=clockSample(()=>timingClock.monotonicNow());
     if (owner?.user_id !== userId || owner.bootstrap_sealed !== 1) return rpcError(body.id, -32003, 'Receiver owner authorization required', 403);
     const context = { ...events, db: env.DB, userId, webhookSecret: env.TELEGRAM_WEBHOOK_SECRET };
     if (body.method === 'tools/call' && name === 'receiver_status') return ok(toolResult({ owner_bound: true, bootstrap_sealed: true, intake_enabled: TELEGRAM_INTAKE_ENABLED, public_bootstrap_disabled: !privateBootstrapBuild, callback_delivery_enabled: publicFetchConfirmed(), webhook_secret_configured: validWebhookSecret(env.TELEGRAM_WEBHOOK_SECRET), ...await bridgeStatus(context), choice_event_discoverable:false }));
     if (body.method === 'tools/call' && name === 'arm_receiver') return ok(toolResult(await armReceiver(args, context)));
-    if (body.method === 'tools/call' && name === 'read_bridge_choice') return ok(toolResult(await readBridgeChoice(args, context)));
-    if (body.method === 'tools/call' && name === 'read_bridge_message') return ok(toolResult(await readBridgeMessage(args, context)));
+    if (body.method === 'tools/call' && ['read_bridge_message','read_bridge_choice'].includes(name)) {
+      const readStart=clockSample(()=>timingClock.monotonicNow());
+      const value=await (name==='read_bridge_message'?readBridgeMessage(args,context):readBridgeChoice(args,context));
+      const readEnd=clockSample(()=>timingClock.monotonicNow());
+      const timing=value.ok===true?readInvocationTiming(entryWall,entry,ownerStart,ownerEnd,readStart,readEnd):null;
+      return ok(toolResult(timing?{...value,mcp_timing:timing}:value));
+    }
     if (['events/subscribe', 'events/unsubscribe'].includes(body.method)) {
       const result = await eventLifecycle(body.method, body.params, context);
       return result.error ? rpcError(body.id, result.error.code, result.error.message, 200, result.error.data) : ok(result.value);

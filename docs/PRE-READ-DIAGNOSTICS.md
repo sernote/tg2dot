@@ -29,8 +29,9 @@ pending/sending/accepted states after authorization. The MCP regression test hol
 callback response-body settlement indefinitely after HTTP headers while reading
 the same event successfully. This rules out that particular connector wait as a
 necessary prerequisite for read, not as a general explanation of production time.
-It also injects 5775 ms into the outer owner lookup: this produces 5775 ms before
-the recorded read start and zero handler time. That is a coverage demonstration,
+It also injects 5775 ms into the outer owner lookup, 120 ms into request-body
+reading and 228 ms into the inner read. The new invocation timing attributes these
+separately even when the wall clock moves backwards. That is a coverage demonstration,
 not evidence that the live DB lookup took 5775 ms. Authorization must not be skipped.
 
 Repeated reads produce new read-handler timestamps and do not persist a first-read
@@ -119,10 +120,11 @@ or a permitted naturally occurring event, preserving order and deduplication.
    arrival. These are requests for evidence, not assumed available capabilities.
    Receiver edge/request ingress plus handler-start is the missing split that can
    distinguish pre-Receiver delay from parsing/auth/DB work inside the repository.
-4. If platform traces are unavailable, propose a separately reviewed additive
-   ingress timestamp/monotonic duration on successful authenticated read responses.
-   No such production instrumentation or deployment is included here. Measure
-   outer-owner DB time before proposing a query optimization; retain all checks.
+4. Use the additive MCP-entry timestamp/monotonic durations on successful
+   authenticated reads only after a separately reviewed compatible update.
+   The additive instrumentation below is now implemented and locally tested, but
+   has not been deployed. Measure outer-owner DB time before proposing a query
+   optimization; retain all checks.
 5. Compare multiple coordinated observations with matching provenance before
    attributing a cause or publishing percentiles. If delay precedes Receiver
    ingress, escalate that exact external segment; if it follows ingress, profile
@@ -144,3 +146,58 @@ the private support channel. Public/repository reports need only the durations
 and qualifiers above. Never attach message content, chat IDs, tokens, URLs with
 credentials, receipts, attachments or whole tool responses. This task prepares
 that brief; it does not send it or claim a platform defect.
+
+## Additive MCP invocation timing (2026-11-25)
+
+Successful authorized read responses now additionally include `mcp_timing`:
+
+```json
+{
+  "scope": "receiver_mcp_invocation_v1",
+  "entry_at_ms": 1700000012852,
+  "entry_to_read_start_ms": 438,
+  "outer_owner_lookup_ms": 400,
+  "read_handler_call_ms": 228,
+  "entry_to_read_return_ms": 666
+}
+```
+
+This is a synthetic illustration. `entry_at_ms` is Date.now sampled at the first
+line of handleMcp, before body parsing/authentication, after synchronous Worker
+URL routing. It is not edge arrival, gateway admission, or platform tool dispatch.
+The four intervals use performance.now from that same invocation, rounded to
+milliseconds. Outer-owner time surrounds only the awaited outer owner DB lookup;
+it excludes the read helper's independent authorization/subscription checks.
+Entry-to-read measures until the helper is invoked; read-handler-call surrounds
+its await; entry-to-read-return ends before tool-result serialization/response
+transport. These boundaries include scheduler time while awaits are pending.
+They do not identify physical DB CPU time. Durations remain meaningful if the wall
+clock changes. Coarse/frozen runtime clocks can yield zero; zero is not proof of
+zero cost. Differences of rounded intervals have up to 1 ms rounding discrepancy.
+
+The old `timing` object is unchanged. `mcp_timing` is a sibling in structuredContent
+(and its usual authorized text representation), only after a successful read.
+Authentication failure, wrong owner, malformed input, unavailable event, storage
+failure and other tools expose no new block. Invalid/unavailable clock samples
+omit the block without breaking successful reads. No input fields, identity,
+receipts or keys are added to metrics and no logs/state writes are added.
+Choice remains disabled at public MCP in this lite build; it still rejects before
+read and receives no timing. The common success wrapper does not enable it.
+
+The offline analyzer accepts this optional sibling at top level alongside timing.
+Old six-field timing input still works unchanged. Project only those blocks and
+provenance; never feed a full read response. It validates exact names, numeric
+bounds and interval consistency, and outputs the monotonic subintervals plus
+`pre_read_other_ms` (entry-to-read minus outer-owner lookup). It also reports
+callback acceptance→MCP entry as an **observed wall-clock difference**, without
+inventing cross-invocation clock alignment. Absolute entry timestamps are not
+printed. No wall-clock difference is subtracted from a monotonic interval to
+manufacture a queue estimate.
+
+After an explicitly reviewed compatible update and an agreed original read:
+compare callback→MCP-entry (cross-invocation wall clocks, qualify uncertainty) with
+entry→read, outer owner and read-call (one monotonic invocation). A large outer
+lookup is evidence to profile that query; a large entry→read remainder includes
+body arrival/parsing/checks. A large pre-entry gap still requires platform/tool
+transport trace boundaries before assigning queue/model-start time. No current
+live value for this new block exists; no blind latency optimization was made.

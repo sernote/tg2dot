@@ -206,3 +206,10 @@ A real MCP test confirms read does not await callback settlement; a synthetic sl
 outer lookup demonstrates the timing blind spot. An offline strict-whitelist CLI
 analyzes the existing timing projection without creating traffic or storing first
 reads. See [pre-read diagnosis and escalation plan](PRE-READ-DIAGNOSTICS.md).
+
+The next additive step is now implemented in this PR: successful authorized reads
+include receiver_mcp_invocation_v1 timing at handleMcp entry plus monotonic
+pre-handler, outer-owner and read-call intervals. This is not gateway ingress and
+has not been deployed. Existing timing remains unchanged, and the analyzer accepts
+the optional new block. See PRE-READ-DIAGNOSTICS.md and UPGRADE.md for precise scopes
+and the unverified installation-specific update prerequisites.

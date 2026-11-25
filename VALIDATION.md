@@ -99,8 +99,8 @@ getFile, HTTP headers и фактически прочитанном поток�
 
 ## Status-budget verification (2026-11-24)
 
-Fresh portable ZIP verification passed: 145 Receiver tests, 704 Sender tests,
-18 Python tests, 7 offline timing CLI tests, both builds and artifact validation. New tests cover remaining
+Fresh portable ZIP verification passed: 146 Receiver tests, 704 Sender tests,
+18 Python tests, 8 offline timing CLI tests, both builds and artifact validation. New tests cover remaining
 status budgets after slow calls and replays, expiry, legacy MCP parity, bounded
 transport sanitization, and the real MCP → native entry point with synthetic APIs.
 No production mutation was performed. See [latency baseline](docs/LATENCY-BASELINE.md)
@@ -122,3 +122,13 @@ refuses payload fields; it never labels marker gaps as queue/model-start time.
 No runtime latency fix is claimed without ingress/dispatch evidence. See
 [pre-read diagnostics](docs/PRE-READ-DIAGNOSTICS.md) for the remaining measurement
 boundary and a prepared, unsent escalation brief.
+
+MCP invocation instrumentation (2026-11-25): red/green through handleMcp verifies
+120 ms body-read, 5775 ms outer-owner and 228 ms read-call intervals independently
+of a backwards wall clock. Actual Miniflare Worker/D1 verifies the numeric scope.
+Auth/input/storage/unavailable-read/disabled-choice failures expose no new metrics;
+failed clock samples do not break authorized success. The old timing contract and
+all state/authorization checks remain. The offline parser accepts old input and
+strictly validates the optional sibling. No live measurements or installed-version
+compatibility check was performed; UPGRADE.md distinguishes supported Sites
+publication mechanics from the still-required installation-specific review.

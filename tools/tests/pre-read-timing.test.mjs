@@ -48,3 +48,13 @@ test('CLI accepts only the projected timing input and emits durations',()=>{
  const run=spawnSync(process.execPath,[new URL('../analyze-pre-read-timing.mjs',import.meta.url).pathname],{input:JSON.stringify(sample()),encoding:'utf8'});
  assert.equal(run.status,0);assert.equal(JSON.parse(run.stdout).read_handler_observed_ms,228);
 });
+
+test('optional MCP boundary separates observed pre-entry gap from monotonic wrapper costs',()=>{
+ const mcp_timing={scope:'receiver_mcp_invocation_v1',entry_at_ms:base+852+12000,entry_to_read_start_ms:438,outer_owner_lookup_ms:400,read_handler_call_ms:228,entry_to_read_return_ms:666};
+ const result=analyze({...sample(),mcp_timing});
+ assert.equal(result.receiver_wrapper_ingress_measured,true);
+ assert.equal(result.acceptance_to_mcp_entry_observed_ms,12000);
+ assert.deepEqual(result.mcp_invocation,{scope:'receiver_mcp_invocation_v1',entry_to_read_start_ms:438,outer_owner_lookup_ms:400,read_handler_call_ms:228,entry_to_read_return_ms:666,pre_read_other_ms:38});
+ assert.equal(JSON.stringify(result).includes(String(mcp_timing.entry_at_ms)),false);
+ for(const extra of [{...mcp_timing,secret:'private'}, {...mcp_timing,outer_owner_lookup_ms:500}, {...mcp_timing,read_handler_call_ms:-1}, {...mcp_timing,entry_to_read_return_ms:1000}])assert.throws(()=>analyze({...sample(),mcp_timing:extra}));
+});
