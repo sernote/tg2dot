@@ -5,6 +5,16 @@ These are diagnostic boundaries, not proof that the model consumed the response
 or that Telegram displayed a status. Repeated reads have new timestamps and
 cannot reconstruct the original read.
 
+## Platform dispatch limitation
+
+The connector does not control the platform dispatch delay between acceptance of
+an MCP event and the first read invocation. No fast-start setting is exposed by
+the currently available supported interfaces; the exact internal stage responsible
+for that delay has not been established. Immediate read/working status is therefore
+not guaranteed: status must follow actual reading, not callback acceptance.
+Delay before the callback begins and time spent sending replies are separate
+segments and must be measured independently.
+
 ## MCP invocation scope
 
 `mcp_timing.scope` is `receiver_mcp_invocation_v1`:
