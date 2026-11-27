@@ -1,0 +1,13 @@
+# Receipt-bound PNG replies: offline preflight
+
+This directory is not wired into a running connector. It is a reviewed-in-isolation proof of the native upload parameters and return verification, not a feature flag, release, or deployment.
+
+Telegram documents the serverless SDK’s [InputFile multipart support](https://core.telegram.org/bots/serverless#files). For the first release use sendDocument rather than sendPhoto so the illustration's original PNG is preserved. The initial limit is one PNG per reply, up to 4 MiB and 4096 px per side. Never accept an external download URL, raw chat/topic/message selectors, forwarded text as proof, or a choice receipt.
+
+## Integration and release gates
+
+1. Prove the private Sender-to-native transfer can carry a synthetic payload at the planned ceiling without logging bytes, routing proof, or credentials. Do not use a real user's image for the transport test. If the existing management request path cannot carry it, use a bounded private transfer bound to recipient, event and digest; no public asset URLs or plaintext media in application records. Validate content length and cap both encoded and decoded bytes before allocation. A PNG envelope check is not a general image validator: admit only verified generated artifacts, and validate format/dimensions at materialization.
+2. Register bounded PNG content only on the message reply path, after existing receipt signature, owner/bot, expiry and open private topic verification. Materialize the file version privately. Bind exact SHA-256, size and caption into the existing durable one-reply fence before wrapping bytes in InputFile and calling sendDocument. Keep bytes transient. Do not create a second fence for media or fall back to a general topic, legacy sender, text, or another chat. A message mismatch, timeout or unverified response is ambiguous, not retryable. Disable completion editing or define a separately reviewed caption-only contract.
+3. Test stale/choice/wrong-owner/wrong-topic and malformed payloads before reservation; test text-vs-PNG concurrent attempts, response mismatch, timeout after send, process restart, partial or expired transfer, and rollback without erasing a fence. Do a synthetic owner-only canary in a verified topic through the same tool that will send PNGs. Claim live support only after confirming the exact reply route and downloading the canary back to compare bytes. Leave existing webhooks enabled.
+
+The offline test models the SDK's InputFile value and Telegram response. It does not prove the live management body-size limit, a binary-capable MCP route or configured native deployment.
