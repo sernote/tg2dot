@@ -48,8 +48,8 @@ bytes: порядок, timestamp, permissions и compression заданы явн
 Новая установка: native revision 0 → lineage `telegram-dot-lite-recovery-v1`, revision 1.
 Native installation map: 22 модуля; полный reviewed pool: 27.
 Unconfigured pool SHA-256:
-`8958e6719fb33b11af1e97331e95a1f99a1fbb551957798e6a44224178ae20ce`.
-Generated bundle: 235131 bytes. Конфигуратор меняет digest для нового Receiver origin;
+`ef315553161c6c430b366e5ae288187b9e11cf315f92351836079e81bc00db49`.
+Generated bundle: 235825 bytes. Конфигуратор меняет digest для нового Receiver origin;
 это собственный portable pin, не журнал или migration другой установки.
 
 ## Сквозные сценарии и пределы доказательств
@@ -96,3 +96,26 @@ getFile, HTTP headers и фактически прочитанном поток�
 Локальный ASR не входит в этот репозиторий. Инструкция задаёт предел 1200 секунд,
 но наличие модели, её целостность, фактическое распознавание и ресурсные пределы
 проверяются в среде владельца. Здесь голосовые пользователя не расшифровывались.
+
+## Status budgets and Receiver timing
+
+Portable release verification covers both builds, artifact validation, 146 Receiver,
+704 Sender, 18 Python and 9 offline timing CLI tests.
+
+Status tests cover remaining budgets after slow calls/replays, expiry, legacy MCP
+parity and bounded transport sanitization. The MCP-to-native path verifies direct
+begin admission and rejection for invalid owner/signature/source, terminal or
+uncertain outcomes, locks and an in-flight final. No guards are bypassed.
+
+Receiver MCP tests verify reads during pending callback settlement, unchanged
+state/receipts across repeated reads, and separate body-read, outer-owner lookup
+and read-handler intervals with injected delays and a backwards wall clock.
+Miniflare Worker/D1 tests check the numeric timing contract. Authentication,
+input, storage and unavailable-read failures, and disabled choice, expose no new
+metrics. Invalid clock samples do not break an otherwise authorized read.
+
+The offline analyzer accepts old timing projections and the optional MCP block,
+rejects payload fields, and distinguishes original reads from repeated reads.
+These synthetic checks do not measure hosted dispatch latency or Telegram client
+visibility. See [timing reference](docs/PRE-READ-DIAGNOSTICS.md) and
+[status lifecycle](docs/STATUS-LIFECYCLE.md).

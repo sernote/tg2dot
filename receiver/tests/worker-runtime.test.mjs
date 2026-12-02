@@ -27,6 +27,9 @@ test('actual Worker and D1 runtime verify, arm, accept, read and sign readiness 
     const headers = { 'content-type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': shared };
     const intake = await mf.dispatchFetch('http://worker.test/telegram/webhook', { method: 'POST', headers, body: JSON.stringify(update) }); assert.equal(intake.status, 200); assert.equal(deliveries.length, 1);
     const read = await call('tools/call', { name: 'read_bridge_message', arguments: { event_id: deliveries[0].eventId } }); assert.equal(read.result.structuredContent.text, update.message.text); assert.ok(read.result.structuredContent.receipt);
+    const metric=read.result.structuredContent.mcp_timing;assert.equal(metric.scope,'receiver_mcp_invocation_v1');
+    assert.deepEqual(Object.keys(metric).sort(),['scope','entry_at_ms','entry_to_read_start_ms','outer_owner_lookup_ms','read_handler_call_ms','entry_to_read_return_ms'].sort());
+    assert.ok(Object.entries(metric).filter(([k])=>k!=='scope').every(([,v])=>Number.isSafeInteger(v)&&v>=0));
     const nonce = 'a'.repeat(32), ready = await (await mf.dispatchFetch('http://worker.test/bridge/ready', { method: 'POST', headers, body: JSON.stringify({ nonce }) })).json();
     assert.deepEqual(ready, { ready: true, nonce, signature: createHmac('sha256', shared).update('telegram-bridge-ready-v1.' + nonce).digest('base64url') });
     const relayReady = await mf.dispatchFetch('http://worker.test/bridge/serverless/ready', { method: 'POST', headers, body: JSON.stringify({ nonce }) });

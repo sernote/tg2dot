@@ -49,6 +49,7 @@ def verify(archive, tmp, cache):
         subprocess.run(args, cwd=cwd, check=True)
     run([sys.executable, 'tools/check-package.py'])
     run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tools/tests', '-v'])
+    run(['node', '--test', 'tools/tests/pre-read-timing.test.mjs'])
     run([sys.executable, 'tools/test-setup.py'])
     config = dict(sender_project_id='appgprj_fixture_sender', receiver_project_id='appgprj_fixture_receiver',
                   receiver_origin='https://Receiver.Example.com:443/', verified_bot_id=200000002,

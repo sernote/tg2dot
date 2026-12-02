@@ -102,6 +102,7 @@ function sanitizeOutcome(value,{hash=false}={}){
  if(typeof value.replayed==='boolean')out.replayed=value.replayed;
  for(const key of ['read_indication','thinking'])if(has(value,key)){if(!STATES.includes(value[key])&&value[key]!=='sending')reject('serverless_response_invalid');out[key]=value[key]==='sending'?'ambiguous':value[key];}
  if([5,30].includes(value.expires_after_seconds))out.expires_after_seconds=value.expires_after_seconds;
+ if(nonnegative(value.expires_in_ms)&&value.expires_in_ms<=30000)out.expires_in_ms=value.expires_in_ms;
  if(nonnegative(value.refresh_after_ms)&&value.refresh_after_ms<=15000)out.refresh_after_ms=value.refresh_after_ms;
  if(hash&&validHash(value.text_hash))out.text_hash=value.text_hash;
  return out;

@@ -73,3 +73,17 @@ test('direct weaker native end result cannot falsely confirm finished or gain re
  assert.equal((await f.call('end',{reason:'finished'})).result.code,'response_end_reason_mismatch');
  assert.equal((await f.call('end',{reason:'finished'})).result.code,'response_end_reason_mismatch');assert.deepEqual(f.calls,['end']);
 });
+
+test('legacy MCP returns remaining typing budget after slow reaction and preserves renewal',async t=>{
+ let f;let slow=true;f=fixture(t,{before:m=>{if(m==='setMessageReaction'&&slow){f.tick(4000);slow=false;}}});
+ const first=await f.call('telegram_begin_response',{receipt,kind:'typing'});
+ assert.equal(first.expires_in_ms,1000);assert.equal(first.refresh_after_ms,0);
+ const refresh=await f.call('telegram_keep_response_active',{receipt,kind:'typing'});
+ assert.equal(refresh.ok,true);assert.equal(refresh.expires_in_ms,5000);assert.equal(refresh.refresh_after_ms,4000);
+});
+test('transport drops malformed budgets rather than forwarding arbitrary telemetry',async t=>{
+ for(const expires_in_ms of [-1,30001,1.5,'5000',{secret:'synthetic'}]){
+  const f=remote(t,()=>({ok:true,read_indication:'sent',thinking:'sent',expires_in_ms}));
+  assert.equal(Object.hasOwn((await f.call('begin',{})).result,'expires_in_ms'),false);
+ }
+});
