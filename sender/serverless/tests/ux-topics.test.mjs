@@ -164,7 +164,7 @@ test('rename never reopens a topic closed after its initial metadata read', asyn
 });
 test('disabled partial UX initialization leaves ordinary v1 intake and runtime unchanged', async (t) => {
   const f = await fixture(t, { enabled: false });
-  for (const name of ['dot_bridge_topics', 'dot_bridge_questions', 'dot_bridge_question_options', 'dot_bridge_ux_inbox'])
+  for (const name of ['dot_bridge_topics', 'dot_bridge_ux_inbox'])
     f.sql.exec('DROP TABLE ' + name);
   const u = update();
   delete u.message.message_thread_id;
@@ -310,7 +310,7 @@ test('first-seen registration runs only after exact trusted source, owner, cutof
  for(const setup of [f=>{f.api.getMe=async()=>({id:2,is_bot:true});},f=>f.sql.exec('ALTER TABLE dot_bridge_topics ADD COLUMN bad TEXT'),f=>f.sql.exec('UPDATE dot_bridge_ux_config SET enabled=0')]){const f=await fixture(t);setup(f);const u=update(701);assert.equal((await f.handler(u.message,{update:u})).ok,false);assert.equal(f.sql.prepare('SELECT count(*) n FROM dot_bridge_topics').get().n,0);}
 });
 for(const state of ['closed','deleted','foreign'])test('first-seen insert never replaces a '+state+' topic including an insert race',async t=>{
- for(const raced of [false,true]){const f=await fixture(t),original=f.db.run;const insert=()=>f.sql.prepare("INSERT INTO dot_bridge_topics VALUES(7,'telegram_topic_7',?,90001,10001,'Existing',?,1,1,1,1,1)").run(state==='foreign'?'foreign':binding.owner_id,state==='foreign'?'open':state);if(!raced)insert();else f.db.run=async(q,p)=>{if(q.startsWith('INSERT OR IGNORE INTO dot_bridge_topics'))insert();return original(q,p);};const u=update(701);assert.equal((await f.handler(u.message,{update:u})).ok,false);const row=f.sql.prepare('SELECT * FROM dot_bridge_topics').get();assert.equal(row.name,'Existing');assert.equal(row.state,state==='foreign'?'open':state);assert.equal(f.sql.prepare('SELECT count(*) n FROM dot_bridge_ux_inbox').get().n,0);}
+ for(const raced of [false,true]){const f=await fixture(t),original=f.db.run;const insert=()=>f.sql.prepare("INSERT INTO dot_bridge_topics VALUES(7,'telegram_topic_7',?,90001,10001,'Existing',NULL,?,1,1,1,1,1)").run(state==='foreign'?'foreign':binding.owner_id,state==='foreign'?'open':state);if(!raced)insert();else f.db.run=async(q,p)=>{if(q.startsWith('INSERT OR IGNORE INTO dot_bridge_topics'))insert();return original(q,p);};const u=update(701);assert.equal((await f.handler(u.message,{update:u})).ok,false);const row=f.sql.prepare('SELECT * FROM dot_bridge_topics').get();assert.equal(row.name,'Existing');assert.equal(row.state,state==='foreign'?'open':state);assert.equal(f.sql.prepare('SELECT count(*) n FROM dot_bridge_ux_inbox').get().n,0);}
 });
 test('first-seen neutral name gets late authoritative creation metadata, never lifecycle resurrection or name rollback',async t=>{
  const f=await fixture(t),u=update(701);assert.equal((await f.handler(u.message,{update:u})).ok,true);
@@ -357,4 +357,59 @@ test('delivery repair oversized topic notice stays on original route and ambiguo
  assert.equal(f.sql.prepare('SELECT state FROM dot_bridge_attempts').get().state,'ambiguous');assert.equal(f.sql.prepare('SELECT notice_state FROM dot_bridge_rejections').get().notice_state,'ambiguous');
  const closed=update(991,{text:'x'.repeat(16385)});f.sql.exec("UPDATE dot_bridge_topics SET state='closed'");await f.handler(closed.message,{update:closed});assert.equal(attempts,1);assert.equal(f.sql.prepare('SELECT notice_state FROM dot_bridge_rejections WHERE update_id=991').get().notice_state,'route_unavailable');
  const foreign=update(992,{text:'x'.repeat(16385)});foreign.message.from.id=999;await f.handler(foreign.message,{update:foreign});const guest=update(993,{text:'x'.repeat(16385),guest_query_id:'not-owner-mode'});await f.handler(guest.message,{update:guest});assert.equal(attempts,1);assert.equal(f.sql.prepare('SELECT count(*) n FROM dot_bridge_rejections').get().n,2);
+});
+
+test('topic brief is snapshotted on admission and remains immutable on retry', async t => {
+  const f = await fixture(t);
+  await register(f);
+  f.sql.prepare('UPDATE dot_bridge_topics SET topic_brief=? WHERE thread_id=7').run('Monthly reports');
+  const u = update();
+  assert.equal((await f.handler(u.message, { update: u })).ok, true);
+  const first = await f.db.get('SELECT payload_json,payload_sha256 FROM dot_bridge_ux_inbox WHERE update_id=501');
+  assert.equal(JSON.parse(first.payload_json).display.topic_brief, 'Monthly reports');
+  f.sql.exec('UPDATE dot_bridge_topics SET topic_brief=NULL WHERE thread_id=7');
+  assert.equal((await f.handler(u.message, { update: u })).ok, true);
+  assert.deepEqual(await f.db.get('SELECT payload_json,payload_sha256 FROM dot_bridge_ux_inbox WHERE update_id=501'), first);
+});
+
+test('topic ingress marks a queued item once and returns status only to the verified topic', async t => {
+  const f = await fixture(t);
+  const reactions = [];
+  f.api.setMessageReaction = async input => {
+    assert.equal(f.sql.prepare("SELECT count(*) n FROM dot_bridge_ux_inbox WHERE state='pending'").get().n, 1);
+    reactions.push(input); return true;
+  };
+  const initial = update(100), status = update(101, { text: '/status' });
+  const deliveries = await Promise.all([f.handler(initial.message, { update: initial }), f.handler(initial.message, { update: initial })]);
+  assert.equal(deliveries.filter(value => value.replayed).length, 1);
+  assert.equal(reactions.length, 1);
+  assert.equal(reactions[0].reaction[0].emoji, '⚡');
+  assert.equal((await f.handler(status.message, { update: status })).handled, true);
+  assert.deepEqual(f.calls, [{ text: 'В очереди: 1. Заблокировано: 0.', chat_id: binding.chat_id, message_thread_id: 7 }]);
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM dot_bridge_ux_inbox').get().n, 1);
+});
+
+test('only a direct owner /brief updates or clears the current open topic', async t => {
+  const f = await fixture(t);
+  const command = async (id, seconds, text, patch = {}) => {
+    const incoming = update(id, { date: T + seconds, text, ...patch });
+    return f.handler(incoming.message, { update: incoming });
+  };
+  const brief = () => f.sql.prepare('SELECT topic_brief FROM dot_bridge_topics WHERE thread_id=7').get()?.topic_brief;
+  assert.equal((await command(100, 0, '/brief Monthly reports')).ok, true);
+  assert.equal(brief(), 'Monthly reports');
+  assert.deepEqual(f.calls, [{ text: 'Описание темы сохранено.', chat_id: binding.chat_id, message_thread_id: 7 }]);
+  f.tick(10000);
+  assert.equal((await command(101, 10, '/brief -', { forward_origin: {} })).ignored, true);
+  assert.equal((await command(102, 10, '/brief next\nline')).code, 'invalid_topic_brief');
+  assert.equal((await command(103, 10, '/brief ' + 'x'.repeat(321))).code, 'invalid_topic_brief');
+  assert.equal(brief(), 'Monthly reports');
+  assert.equal((await command(104, 10, '/brief -')).ok, true);
+  assert.equal(brief(), null);
+  f.tick(10000);
+  f.sql.exec("UPDATE dot_bridge_topics SET state='closed' WHERE thread_id=7");
+  assert.equal((await command(105, 20, '/brief stale')).ok, false);
+  assert.equal(brief(), null);
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM dot_bridge_ux_inbox').get().n, 0);
 });

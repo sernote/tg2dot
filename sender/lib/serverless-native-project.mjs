@@ -1,9 +1,15 @@
+import {createHash} from 'node:crypto';
 /** Internal native-project snapshot reader, never a public tool result.
  * /manage/run requires the complete supplied module space and does not consult
  * deployed sources. This reader returns the current fixed project's source map
  * for the connector's internal use; it never evaluates, deploys or rewrites it.
  * Project-owned code remains trusted code, not sandboxed by these shape checks.
  */
+// Native deployment and receipt operations pin exactly these sorted module/source pairs.
+export function nativeSourceHash(sources){
+ const entries=Object.entries(sources).sort(([a],[b])=>a<b?-1:a>b?1:0);
+ return createHash('sha256').update(JSON.stringify(entries)).digest('hex');
+}
 const MAX_RESPONSE_BYTES=1048576;
 const MAX_MODULE_BYTES=262144;
 const MAX_SOURCE_BYTES=786432;

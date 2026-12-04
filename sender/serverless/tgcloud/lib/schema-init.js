@@ -117,7 +117,10 @@ export const INGRESS_CONTROL_SCHEMA = `CREATE TABLE IF NOT EXISTS dot_bridge_ing
   bot_id INTEGER NOT NULL CHECK (bot_id > 0),
   chat_id INTEGER NOT NULL CHECK (chat_id > 0),
   sender_id INTEGER NOT NULL CHECK (sender_id = chat_id),
-  accept_after INTEGER NOT NULL CHECK (accept_after > 0)
+  accept_after INTEGER NOT NULL CHECK (accept_after > 0),
+  last_command_at INTEGER NOT NULL DEFAULT 0,
+  last_command_date INTEGER NOT NULL DEFAULT 0,
+  last_seen_command_date INTEGER NOT NULL DEFAULT 0
 )`;
 export const RELAY_SCHEMA = `CREATE TABLE IF NOT EXISTS dot_bridge_relay_config (
   singleton INTEGER PRIMARY KEY CHECK (singleton = 1),

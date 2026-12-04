@@ -56,7 +56,7 @@ class WhisperModel:
                    '--sha256', hashlib.sha256(data).hexdigest(), '--model', str(self.model),
                    '--manifest', str(self.manifest), *extra]
         result = subprocess.run(command, capture_output=True, timeout=30,
-                                env=dict(os.environ, PYTHONPATH=str(self.root), FIXTURE_DELAY=delay))
+                                env=dict(os.environ, TMPDIR=str(self.root), PYTHONPATH=str(self.root), FIXTURE_DELAY=delay))
         return result.returncode, json.loads(result.stdout)
 
     def test_cli_success_real_decode_offline_engine_contract(self):
@@ -96,6 +96,6 @@ class WhisperModel:
             self.assertEqual(self.run_cli(argument, '1201')[1]['code'], 'invalid_processing_limit')
 
     def test_concurrent_job_refused(self):
-        with open(Path(tempfile.gettempdir()) / f'tg2dot-asr-{os.getuid()}.lock', 'w') as lock:
+        with open(self.root / f'tg2dot-asr-{os.getuid()}.lock', 'w') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.assertEqual(self.run_cli()[1]['code'], 'transcription_busy')

@@ -1,54 +1,130 @@
 #!/usr/bin/env python3
-"""Local non-secret configuration for a FRESH template only (private Sender bootstrap is allowed). No network."""
-import argparse,json,pathlib,hashlib,subprocess,sys,urllib.parse
-ROOT=pathlib.Path(__file__).resolve().parents[1]
-p=argparse.ArgumentParser(description=__doc__);p.add_argument('config');a=p.parse_args()
-c=json.loads(pathlib.Path(a.config).read_text()); expected={'sender_project_id','receiver_project_id','receiver_origin','verified_bot_id','verified_owner_chat_id','fresh_install_ack'}
-if set(c)!=expected or c['fresh_install_ack'] is not True:sys.exit('Expected exact non-secret config and fresh_install_ack=true.')
-if c['sender_project_id']==c['receiver_project_id']:sys.exit('Sender and Receiver must be distinct Sites projects.')
-if (ROOT/'.configured.json').exists():sys.exit('Already configured: refusing rebind/rotation. Use a fresh export, never overwrite a live instance.')
-for k in ('sender_project_id','receiver_project_id'):
- if not isinstance(c[k],str) or not c[k].startswith('appgprj_') or 'REPLACE' in c[k]:sys.exit('Use exact returned Sites project IDs.')
-for k in ('verified_bot_id','verified_owner_chat_id'):
- if type(c[k]) is not int or c[k]<=0 or c[k]>9007199254740991 or c[k] in (100000001,100000002):sys.exit('Use verified positive IDs from the new owner binding, not fixtures.')
-u=urllib.parse.urlsplit(c['receiver_origin'])
-if u.scheme!='https' or not u.hostname or u.username or u.password or u.query or u.fragment or u.path not in ('','/') or u.hostname.endswith('.invalid'):sys.exit('Expected exact new HTTPS receiver origin, without credentials/path.')
-# Match the platform Fetch/Request URL serialization before pinning any sources.
-# Otherwise mixed-case hosts or :443 fail the relay's exact response.url check.
-canonical=subprocess.run(['node','-e','console.log(new URL(process.argv[1]).origin)','--',c['receiver_origin']],capture_output=True,text=True)
-if canonical.returncode!=0:sys.exit('Invalid Receiver HTTPS origin.')
-origin=canonical.stdout.strip()
-boot=ROOT/'.bootstrap-config.json'
-if boot.exists():
- b=json.loads(boot.read_text())
- if b.get('sender_project_id')!=c['sender_project_id']:sys.exit('Bootstrap Sender project mismatch; refusing rebind.')
- source=ROOT/'sender/lib/probe.mjs';s=source.read_text();start=s.find('  // BEGIN PORTABLE PRIVATE BOOTSTRAP GUARD');end=s.find('  // END PORTABLE PRIVATE BOOTSTRAP GUARD')
- if start<0 or end<0:sys.exit('Missing bootstrap guard; inspect before proceeding.')
- source.write_text(s[:start]+s[end+len('  // END PORTABLE PRIVATE BOOTSTRAP GUARD')+1:])
+"""Configure or resume one fresh local installation. No live API calls."""
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import re
+import secrets
+import subprocess
+import sys
+import urllib.parse
 
-# Only fresh source configuration. IDs in tests remain synthetic; update address fixtures
-# because several tests assert the fixed destination. Never import runtime state.
-for component in ('sender','receiver'):
- d=ROOT/component
- for f in d.rglob('*'):
-  if not f.is_file() or 'node_modules' in f.parts or 'dist' in f.parts:continue
-  try:s=f.read_text()
-  except UnicodeError:continue
-  s=s.replace('https://receiver.example.invalid',origin)
-  if component=='receiver' or '/tests/' in str(f):
-   s=s.replace('100000001',str(c['verified_owner_chat_id'])).replace('100000002',str(c['verified_bot_id']))
-  f.write_text(s)
- m=d/'.openai/hosting.json';j=json.loads(m.read_text());j['project_id']=c[component+'_project_id'];m.write_text(json.dumps(j,indent=2)+'\n')
-# New template lineage. Rehash every sanitized immutable snapshot, then update its
-# assertions. This is deliberately forbidden after first configuration.
-sender=ROOT/'sender'
-for f in (sender/'serverless/reviewed').glob('*.json'):
- j=json.loads(f.read_text());old=j['source_sha256'];sources={name:(sender/'serverless/tgcloud'/str(name+'.js')).read_text() for name in j['modules']};new=hashlib.sha256(json.dumps(sorted(sources.items()),separators=(',',':'),ensure_ascii=False).encode()).hexdigest();j['source_sha256']=new;f.write_text(json.dumps(j,ensure_ascii=False,separators=(',',':'))+'\n')
- for target in sender.rglob('*'):
-  if target.is_file() and 'node_modules' not in target.parts and 'dist' not in target.parts:
-   try:s=target.read_text()
-   except UnicodeError:continue
-   if old in s:target.write_text(s.replace(old,new))
-subprocess.run(['node','scripts/build-serverless-bundle.mjs'],cwd=sender,check=True)
-(ROOT/'.configured.json').write_text(json.dumps({'configured':True,'fresh_install_only':True})+'\n')
-print('Fresh local template configured. Nothing deployed; no secrets accepted. Run checks and follow docs/SETUP.md.')
+from local_install import lock_installation, write_atomic
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+STATE = ROOT / '.configured.json'
+
+
+def source_files(component):
+    for base, dirs, files in os.walk(ROOT / component):
+        dirs[:] = [d for d in dirs if d not in {'node_modules', 'dist', '.wrangler', '.sites-runtime'}]
+        for name in files:
+            if not name.startswith('.env'):
+                yield pathlib.Path(base) / name
+
+
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument('config')
+config = json.loads(pathlib.Path(p.parse_args().config).read_text())
+expected = {'sender_project_id', 'receiver_project_id', 'receiver_origin', 'verified_bot_id',
+            'verified_owner_chat_id', 'fresh_install_ack'}
+if set(config) != expected or config['fresh_install_ack'] is not True:
+    sys.exit('Expected exact non-secret config and fresh_install_ack=true.')
+if config['sender_project_id'] == config['receiver_project_id']:
+    sys.exit('Sender and Receiver must be distinct Sites projects.')
+for k in ('sender_project_id', 'receiver_project_id'):
+    if not isinstance(config[k], str) or not config[k].startswith('appgprj_') or 'REPLACE' in config[k]:
+        sys.exit('Use exact returned Sites project IDs.')
+for k in ('verified_bot_id', 'verified_owner_chat_id'):
+    if type(config[k]) is not int or not 0 < config[k] <= 9007199254740991 or config[k] in (100000001, 100000002):
+        sys.exit('Use verified positive IDs from the new owner binding, not fixtures.')
+url = urllib.parse.urlsplit(config['receiver_origin'])
+if url.scheme != 'https' or not url.hostname or url.username or url.password or url.query or url.fragment or url.path not in ('', '/') or url.hostname.endswith('.invalid'):
+    sys.exit('Expected exact new HTTPS receiver origin, without credentials/path.')
+canonical = subprocess.run(['node', '-e', 'console.log(new URL(process.argv[1]).origin)', '--', config['receiver_origin']], capture_output=True, text=True)
+if canonical.returncode:
+    sys.exit('Invalid Receiver HTTPS origin.')
+origin = canonical.stdout.strip()
+
+# Hold the directory lock for the process lifetime, including the final atomic commit.
+lock = lock_installation(ROOT)
+sender = ROOT / 'sender'
+reviewed = sender / 'serverless/reviewed'
+receiver = ROOT / 'receiver/worker/index.js'
+empty_pin = "const RECEIVER_BOOTSTRAP_SHA256 = '';"
+probe = sender / 'lib/probe.mjs'
+begin = '  // BEGIN PORTABLE PRIVATE BOOTSTRAP GUARD'
+end = '  // END PORTABLE PRIVATE BOOTSTRAP GUARD\n'
+bootstrap = ROOT / '.bootstrap-config.json'
+if bootstrap.exists():
+    prepared = json.loads(bootstrap.read_text())
+    if prepared.get('sender_project_id') != config['sender_project_id']:
+        sys.exit('Bootstrap Sender project mismatch; refusing rebind.')
+    if prepared.get('prepared') is False:
+        sys.exit('Finish the interrupted private Sender preparation first.')
+
+if STATE.exists():
+    state = json.loads(STATE.read_text())
+    if state.get('configured') is not False or state.get('config') != config:
+        sys.exit('Already configured or different pending config; refusing rebind/rotation.')
+else:
+    if receiver.read_text().count(empty_pin) != 1:
+        sys.exit('Receiver bootstrap digest already configured or template incomplete.')
+    if bootstrap.exists() and (begin not in probe.read_text() or end not in probe.read_text()):
+        sys.exit('Missing private Sender bootstrap guard.')
+    state = {'configured': False, 'config': config, 'bootstrap_nonce': secrets.token_hex(32),
+             'original_pins': {p.name: json.loads(p.read_text())['source_sha256'] for p in reviewed.glob('*.json')}}
+    write_atomic(STATE, json.dumps(state) + '\n')
+
+if bootstrap.exists():
+    source = probe.read_text()
+    if begin in source:
+        write_atomic(probe, source[:source.index(begin)] + source[source.index(end) + len(end):])
+
+# Match complete fixture IDs and the exact fixture host. A replay must preserve
+# a verified ID or a real origin that happens to contain the template substring.
+ids = {'100000001': str(config['verified_owner_chat_id']), '100000002': str(config['verified_bot_id'])}
+for component in ('sender', 'receiver'):
+    for path in source_files(component):
+        try:
+            source = path.read_text()
+        except UnicodeError:
+            continue
+        value = re.sub(r'https://receiver\.example\.invalid(?![A-Za-z0-9.:-])', lambda _: origin, source)
+        if component == 'receiver' or 'tests' in path.relative_to(ROOT).parts:
+            value = re.sub(r'(?<![0-9])10000000[12](?![0-9])', lambda m: ids[m[0]], value)
+        if value != source:
+            write_atomic(path, value)
+    manifest = ROOT / component / '.openai/hosting.json'
+    data = json.loads(manifest.read_text())
+    data['project_id'] = config[component + '_project_id']
+    write_atomic(manifest, json.dumps(data, indent=2) + '\n')
+
+# Reuse the original pins even after a partial prior pass wrote current.json.
+for path in reviewed.glob('*.json'):
+    data = json.loads(path.read_text())
+    old = state['original_pins'][path.name]
+    sources = [(name, ((ROOT / 'shared/ux-contract.mjs') if name == 'lib/ux-contract' else (sender / 'serverless/tgcloud' / (name + '.js'))).read_text()) for name in data['modules']]
+    digest = hashlib.sha256(json.dumps(sorted(sources), separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
+    data['source_sha256'] = digest
+    write_atomic(path, json.dumps(data, ensure_ascii=False, separators=(',', ':')) + '\n')
+    for target in source_files('sender'):
+        try:
+            value = target.read_text()
+        except UnicodeError:
+            continue
+        if old in value:
+            write_atomic(target, value.replace(old, digest))
+
+nonce = state['bootstrap_nonce']
+pin = hashlib.sha256(nonce.encode('ascii')).hexdigest()
+installed_pin = f"const RECEIVER_BOOTSTRAP_SHA256 = '{pin}';"
+value = receiver.read_text().replace(empty_pin, installed_pin)
+if value.count(installed_pin) != 1:
+    sys.exit('Receiver bootstrap digest mismatch; refusing rebind.')
+write_atomic(receiver, value)
+subprocess.run(['node', 'scripts/build-serverless-bundle.mjs'], cwd=sender, check=True)
+write_atomic(STATE, json.dumps({'configured': True, 'fresh_install_only': True, 'bootstrap_nonce': nonce}) + '\n')
+print('Fresh local template configured. Receiver nonce is in owner-only .configured.json. Follow docs/SETUP.md.')

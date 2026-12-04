@@ -4,6 +4,8 @@ import { database } from './helpers/database.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import {createHmac} from 'node:crypto';
+import {installState,receiverInstallState} from '../lib/install-state.mjs';
 import { handleMcp } from '../lib/probe.mjs';
 
 const fixture=database;
@@ -38,5 +40,60 @@ test('existing passive status advertises standalone and text-draft capabilities 
   const f=fixture();const r=await handleMcp(call('connector_status'),f);const j=await parsed(r),s=j.result.structuredContent;
   assert.equal(s.telegram_standalone_send_supported,true);assert.equal(s.telegram_standalone_send_available,false);
   assert.equal(s.telegram_text_drafts_supported,true);assert.equal(s.telegram_standalone_attempt_count,null);assert.equal(s.telegram_standalone_status_code,'site_owner_not_bound');
-  assert.equal(s.telegram_contacted,false);assert.equal(s.implementation_version,'0.9.0');
+  assert.equal(s.telegram_contacted,false);assert.equal(s.implementation_version,'1.0.0');
+});
+
+test('resume projects the first incomplete or uncertain phase deterministically',async t=>{
+  const f=fixture();t.after(()=>f.sql.close());
+  const status=async()=> (await parsed(await handleMcp(call('connector_status'),f))).result.structuredContent.install_state;
+  assert.deepEqual(await status(),{phase:'sender_owner',next_action:'bootstrap_sender_owner',blockers:[]});
+  await handleMcp(call('bootstrap_sender_owner'),f);
+  assert.equal((await status()).next_action,'configure_telegram_bot_token');
+  f.TELEGRAM_BOT_TOKEN='synthetic';
+  assert.equal((await status()).next_action,'telegram_inspect_test');
+  const now=Math.floor(Date.now()/1000);
+  f.sql.prepare('INSERT INTO telegram_candidates VALUES(?,?,?,?,?,?,?,?,?,?,?)').run('11:14','owner-a',11,12,12,13,14,'hash',now,now,'{}');
+  assert.deepEqual(await status(),{phase:'telegram_binding',next_action:'telegram_bind_test_chat',blockers:['chat_ownership_confirmation_required']});
+  const snapshot={owner_bound:true,token_configured:true,telegram_owner_verified:true,telegram_bridge_receiver_configured:true,telegram_bridge_secret_configured:true};
+  for(const [state,action] of [['receiver_status_unavailable','receiver_status'],['subscription_missing','subscribe_telegram_message'],['not_armed','arm_receiver'],['ready','telegram_activate_bridge']]){
+    assert.equal(installState(snapshot,state,false).next_action,action);
+  }
+  snapshot.telegram_bridge_active=true;
+  assert.equal(installState(snapshot).next_action,'configure_management_token');
+  snapshot.serverless_management_configured=true;
+  assert.equal(installState(snapshot).next_action,'telegram_serverless_maintenance.inspect_runtime');
+  snapshot.serverless_management_verified=true;
+  for(const [phase,op] of [['not_started','prepare'],['prepared','deploy'],['deployed','activate'],['uncertain','status'],['deploying','status'],['paused','status']]){
+    snapshot.serverless_native_phase=phase;
+    assert.equal(installState(snapshot).next_action,'telegram_serverless_native_migration.'+op);
+  }
+  snapshot.serverless_native_phase='active';
+  assert.deepEqual(installState(snapshot),{phase:'active',next_action:null,blockers:[]});
+});
+test('receiver progress requires its exact domain-separated nonce-bound signature',async()=>{
+  const secret='fixture-shared-secret',url='https://fixed.example.com/telegram/webhook';
+  let captured;
+  const observe=(state,signature)=>(target,options)=>{
+    assert.equal(target,'https://fixed.example.com/bridge/install-state');
+    assert.equal(options.redirect,'manual');
+    const {nonce}=JSON.parse(options.body);
+    const digest=createHmac('sha256',secret).update('dot-install-state-v1.'+nonce+'.'+state).digest('hex');
+    const headers={'X-Dot-Install-State':signature??digest};
+    captured=digest;
+    return Response.json({state,nonce},{headers});
+  };
+  assert.equal(await receiverInstallState(url,secret,observe('ready')),'ready');
+  assert.equal(await receiverInstallState(url,secret,observe('ready',captured)),'receiver_status_unverified');
+  assert.equal(await receiverInstallState(url,secret,observe('run_an_arbitrary_tool')),'receiver_status_unverified');
+  assert.equal(await receiverInstallState(url,secret,()=>new Response(null,{status:503})),'receiver_status_unavailable');
+  assert.equal(await receiverInstallState(url,secret,()=>{throw new DOMException('private URL','TimeoutError');}),'upstream_timeout');
+});
+test('unexpected tool exceptions are redacted and preserve failure class',async()=>{
+  const sensitive='hidden credential in a diagnostic';
+  for(const [error,code] of [[Error('D1_ERROR: '+sensitive),'storage_unavailable'],[new DOMException(sensitive,'TimeoutError'),'upstream_timeout'],[Object.assign(Error(sensitive),{code:'ECONNRESET'}),'upstream_error'],[Error(sensitive),'internal_error']]){
+    const value=await parsed(await handleMcp(call('connector_status'),{DB:{prepare(){throw error;}}}));
+    assert.equal(value.result.isError,true);
+    assert.deepEqual(value.result.structuredContent,{ok:false,code});
+    assert.ok(!JSON.stringify(value).includes(sensitive));
+  }
 });

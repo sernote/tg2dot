@@ -4,7 +4,7 @@
 
 Включены исправления bounded long-text, ordered delivery, signed status reconciliation и rejection notices. Fresh-only подготовка sidecars адаптирована к новой установке с UX OFF, а не копирует историческую production migration.
 
-Сохранена текущая логика owner message/topics/attachments/rich/progress/proactive notifications. Удалены frontend framework/UI, исторические native snapshots и upgrader, публичные experiments/choice tools. Native sources устанавливаются сразу текущим набором в пустой проект; это новая lineage `telegram-dot-lite-recovery-v1`, revision1.
+Сохранена текущая логика owner message/topics/attachments/rich/progress/proactive notifications. Удалены frontend framework/UI, исторические native snapshots и upgrader, публичные experiments/choice tools. Native sources устанавливаются сразу текущим набором в пустой проект; это новая lineage `telegram-dot-workflow-v3`, revision1.
 
 Owner/bot/site IDs и адреса заменены шаблонами. Конфигуратор пересчитывает reviewed source digest только при первом local setup. Новый digest никогда не подставляется в существующий production journal.
 

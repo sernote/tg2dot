@@ -1,1 +1,0 @@
-ALTER TABLE `telegram_ux_feature_state` ADD `question_admission_enabled` integer DEFAULT 0 NOT NULL;

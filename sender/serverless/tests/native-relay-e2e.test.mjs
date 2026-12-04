@@ -109,7 +109,7 @@ async function fixture(t, { loseFirstAck = false, initialCallbackStatus = 204, u
     return loaded;
   }
   const entries = {};
-  for (const name of ['endpoints/dotInitialize', 'endpoints/dotSetEnabled', 'endpoints/dotIngress', 'endpoints/dotRelay', 'handlers/message', 'handlers/callback_query', 'endpoints/dotBridge', 'endpoints/dotInitializeUx']) {
+  for (const name of ['endpoints/dotInitialize', 'endpoints/dotSetEnabled', 'endpoints/dotIngress', 'endpoints/dotRelay', 'handlers/message', 'endpoints/dotBridge', 'endpoints/dotInitializeUx']) {
     const loaded = await load(name); if(loaded.status==='unlinked')await loaded.link((specifier, importer) => specifier === 'sdk' ? sdk : load(new URL(specifier, 'file:///' + importer.identifier + '.js').pathname.slice(1, -3))); await loaded.evaluate(); entries[name] = loaded.namespace.default;
   }
   assert.equal(vm.runInContext('typeof crypto+":"+typeof Buffer+":"+typeof TextEncoder+":"+typeof TextDecoder+":"+typeof process+":"+typeof setTimeout', context), 'undefined:undefined:undefined:undefined:undefined:undefined');
@@ -121,7 +121,7 @@ async function fixture(t, { loseFirstAck = false, initialCallbackStatus = 204, u
   const relay = (operation, args = {}) => entries['endpoints/dotRelay']({ operation, args }, management);
   assert.equal((await relay('configure', { relay_key_hex: relayKey.toString('hex') })).ok, true);
   assert.equal((await relay('enable')).ok, true);
-  if(ux){assert.equal((await entries['endpoints/dotInitializeUx']({},management)).ok,true);nativeSql.prepare('UPDATE dot_bridge_ux_config SET enabled=1,question_admission_enabled=1,topic_activation_at=?').run(now/1000);}
+  if(ux){assert.equal((await entries['endpoints/dotInitializeUx']({},management)).ok,true);nativeSql.prepare('UPDATE dot_bridge_ux_config SET enabled=1,topic_activation_at=?').run(now/1000);}
   return {
     nativeSql, callbacks, deliveries, apiCalls, entries, relay, events, receiverEnv,
     get receiver() { return receiver; }, now: () => now, tick: ms => { now += ms; },
@@ -263,19 +263,6 @@ test('actual codec-free native VM preserves verified topic through queue, renewe
  await replyThroughSender(t,f,read.receipt,{version:2,messageId:value.message.message_id,threadId:7});
 });
 
-test('codec-free native callback accepts once, repairs queue on later drain, and Task7 choice 503 never ACKs pending answer',async t=>{
- const f=await fixture(t,{ux:true}),created=f.update(90);delete created.message.text;Object.assign(created.message,{message_thread_id:7,is_topic_message:true,forum_topic_created:{name:'Inbox'}});await f.handle(created);
- const value=f.update(101);Object.assign(value.message,{message_thread_id:7,is_topic_message:true});await f.handle(value);
- const event=f.receiver.sql.prepare('SELECT * FROM telegram_updates').get(),read=await f.read(event.event_id),proof=verifyReceipt(read.receipt,'telegram-bridge-receipt-v2.');
- const resolve=await f.entries['endpoints/dotBridge']({operation:'resolve_ux_payload',args:{operation:'reply',content:{kind:'plain',text:'Choose'},question:{question_key:'e2e_q',options:[{option_id:'yes',label:'Yes'}],expires_in_seconds:60}}},{...management,receipt_proof:proof});assert.equal(resolve.ok,true);
- assert.equal((await f.entries['endpoints/dotBridge']({operation:'reply',args:{payload:resolve.payload,payload_sha256:resolve.payload_sha256}},{...management,receipt_proof:proof})).status,'sent');
- const row=f.nativeSql.prepare('SELECT * FROM dot_bridge_questions').get(),token=f.nativeSql.prepare('SELECT token FROM dot_bridge_question_options').get().token;
- const update={update_id:202,callback_query:{id:'callback202',from:{id:binding.sender_id,is_bot:false},data:token,message:{message_id:row.question_message_id,date:row.question_message_date,from:{id:binding.bot_id,is_bot:true},chat:{id:binding.chat_id,type:'private'},message_thread_id:7,text:row.question_plain}}};
- const result=await f.entries['handlers/callback_query'](update.callback_query,{update});assert.equal(result.accepted,true);assert.equal(result.delivery.failed_count,1);assert.equal(f.deliveries.at(-1).status,503);assert.equal(f.deliveries.at(-1).signature,null);assert.equal(f.nativeSql.prepare('SELECT state FROM dot_bridge_ux_inbox WHERE update_id=202').get().state,'pending');assert.equal(f.callbacks.length,1,'no synthesized message event');
- // Simulate loss before inbox insertion: the accepted question remains the authority.
- f.nativeSql.prepare('DELETE FROM dot_bridge_ux_inbox WHERE update_id=202').run();f.nativeSql.prepare('UPDATE dot_bridge_questions SET inbox_reconciled_at=NULL').run();
- f.tick(1000);assert.equal((await f.relay('drain')).failed_count,1);assert.equal(f.nativeSql.prepare('SELECT state FROM dot_bridge_ux_inbox WHERE update_id=202').get().state,'pending');assert.equal(f.callbacks.length,1);assert.equal(f.apiCalls.filter(c=>c.method==='sendMessage').length,1);
-});
 test('native5 bounded recovery retries known HTTP503 with same identity and full 16384-unit content',async t=>{
  const f=await fixture(t,{initialCallbackStatus:503}),u=f.update(951);u.message.text='я😀'.repeat(5461)+'я';
  const first=await f.handle(u);assert.equal(first.delivery.failed_count,1);const before=f.receiver.sql.prepare('SELECT * FROM telegram_updates').get();assert.equal(before.text,u.message.text);

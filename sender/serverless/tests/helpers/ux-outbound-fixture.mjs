@@ -4,7 +4,6 @@ import { webcrypto, createHash } from 'node:crypto';
 import { SCHEMA } from '../../tgcloud/lib/schema-init.js';
 import { initializeUx } from '../../tgcloud/lib/ux-schema.js';
 import { canonicalJson, compilePayload } from '../../tgcloud/lib/ux-contract.js';
-import { projectQuestionContent } from '../../tgcloud/lib/ux-rich.js';
 import { createRuntime } from '../../tgcloud/lib/dotBridge.js';
 export const T = 1792926000;
 export const binding = {
@@ -105,7 +104,7 @@ export async function fixture(t, {
     db,
     api
   }, ctx)).ok, true);
-  sql.exec(`UPDATE dot_bridge_ux_config SET enabled=1,question_admission_enabled=1,topic_activation_at=${T - 1}`);
+  sql.exec(`UPDATE dot_bridge_ux_config SET enabled=1,topic_activation_at=${T - 1}`);
   sql.prepare('INSERT INTO dot_bridge_topics(thread_id,topic_key,owner_id,bot_id,chat_id,name,state,created_at,updated_at,lifecycle_message_id,name_updated_at,name_message_id) VALUES(?,?,?,?,?,?,?,?,?,201,1,201)').run(7, 'telegram_topic_7', 'owner-a', 90001, 10001, 'Inbox', 'open', T * 1000, T * 1000);
   const update = {
     update_id: 501,
@@ -164,7 +163,6 @@ export async function fixture(t, {
       question: null,
       ...changes
     };
-    if(payload.question)payload.content=projectQuestionContent(payload.content);
     const compiled = await compilePayload(payload);
     return runtime({
       operation,

@@ -31,13 +31,13 @@ python3 tools/prepare-bootstrap.py EXACT_NEW_SENDER_PROJECT_ID
 python3 tools/configure.py config.local.json
 ```
 
-Это локальная однократная настройка, без сети/секретов/публикации. Проверяется тот же Sender project ID, снимается временный guard, фиксируется owner binding и пересчитывается digest **новой template lineage**. Повторная настройка запрещена. Не применять к работающей установке для смены владельца или rotation.
+Это локальная однократная настройка, без сети/секретов/публикации. Проверяется тот же Sender project ID, снимается временный guard, фиксируется owner binding и пересчитывается digest **новой template lineage**. Прерванный запуск можно продолжить той же командой с тем же config. Завершённую установку конфигуратор защищает от перезаписи. Не применять к работающей установке для смены владельца или rotation.
 
 ## 3. Receiver, секреты и сборка
 
-1. Защищённо настроить новый общий `TELEGRAM_WEBHOOK_SECRET` в обоих Sites. Создание/хранение постоянных credentials согласовать с владельцем. Значения не выводить.
-2. Приватный bootstrap Receiver: в `receiver/worker/index.js` временно `PRIVATE_BOOTSTRAP_BUILD=true`, `TELEGRAM_INTAKE_ENABLED=false`, `SERVERLESS_RELAY_ENABLED=false`. Собрать и опубликовать owner-private с D1 migrations, вызвать `bootstrap_receiver_owner` из authenticated owner-сессии и проверить sealed owner.
-3. Вернуть `PRIVATE_BOOTSTRAP_BUILD=false`, intake/relay=true; пересобрать и опубликовать. Лишь затем, с разрешением владельца на машинный ingress, сделать Receiver доступным в требуемой аудитории. Публичный bootstrap запрещён.
+1. Внести новый общий `TELEGRAM_WEBHOOK_SECRET` в protected settings обоих Sites.
+2. Конфигуратор записывает `bootstrap_nonce` в локальный файл `.configured.json` с правами 0600 и встраивает SHA-256 в Receiver. Собрать и опубликовать Receiver один раз с D1 и owner-private audience. В authenticated owner-сессии передать nonce непосредственно в `bootstrap_receiver_owner`, не выводя его в чат или логи. Проверить `receiver_status` после вызова или обрыва.
+3. После закрепления владельца и запечатывания bootstrap получить подтверждение на публичный машинный ingress и изменить audience этой же версии Receiver.
 4. Полная проверка и сборка после конфигурации:
 
 ```sh
@@ -49,20 +49,20 @@ python3 tools/configure.py config.local.json
 
 ## 4. Постоянный message pipeline
 
-1. Через доступные `list_event_sources`/`discover_webhook_schema` выбрать **свой** Receiver connector и создать одну постоянную `telegram.message` автоматизацию **в этом же dot** по `AGENT-HANDOFF.md`. Сохранять весь действующий trigger set. Не создавать choice подписку.
-2. Проверить active verified subscription. С явным разрешением вызвать `arm_receiver`: acceptance cutoff исключает старую историю.
+1. Через доступные `list_event_sources`/`discover_webhook_schema` выбрать **свой** Receiver connector и создать одну постоянную `telegram.message` автоматизацию **в этом же dot**. Укажи агенту загрузить ресурс `AGENT-HANDOFF` из каталога `resources/list` Receiver и сверить его SHA-256. Сохранять весь действующий trigger set. Не создавать choice подписку.
+2. Проверить active verified subscription. Вызвать `arm_receiver`: acceptance cutoff исключает старую историю.
 3. **Обязательно** вызвать Sender `telegram_activate_bridge` с требуемым подтверждением и shared secret. Он проверяет подписанную readiness, фиксирует local bridge binding и устанавливает исходный webhook без удаления pending updates. Это не необязательный тест: без local bridge config ответы будут отклоняться. Чужой существующий webhook не перезаписывать.
 
 ## 5. Сразу текущий native Serverless
 
 Создать собственный **пустой** native project. Защищённо внести `TGCLOUD_MANAGEMENT_TOKEN` только в Sender с требуемым подтверждением: это широкий management credential, не узкий runtime key. Не переносить чужой native project.
 
-Порядок поддерживаемых MCP вызовов:
+После активации bridge установочные операции Sender доступны на owner-private `/mcp-admin`. Порядок вызовов:
 
 1. `telegram_serverless_maintenance`, `operation:"inspect_runtime"`: фиксированный read-only probe проверяет реальный bot identity и SDK, сохраняет проверенную привязку credential/bot. Пока проверка не успешна, native prepare обязан отказать.
-2. `telegram_serverless_native_migration`, `operation:"prepare"` после явного разрешения владельца на создание native schemas: проверяет пустой revision0 проект, создаёт точные base/UX и delivery/rejection sidecar schemas в выключенном состоянии. Не принимает произвольные SQL/sources.
-3. `operation:"deploy"`: **один** expected-revision0 deploy текущего reviewed source map. Результат — новая lineage `telegram-dot-lite-recovery-v1`, revision1. Это текущая логика, не старый production revision1.
-4. `operation:"activate"`: проверяет exact source/revision и подписанную v2 readiness, включает rich-only, фиксирует Sender gate и native webhook. Questions остаются OFF. Не выполнять исторические upgrades: их здесь нет.
+2. `telegram_serverless_native_migration`, `operation:"prepare"` с платформенной карточкой подтверждения: проверяет пустой revision0 проект, создаёт точные base/UX и delivery/rejection sidecar schemas в выключенном состоянии. Не принимает произвольные SQL/sources.
+3. `operation:"deploy"`: **один** expected-revision0 deploy текущего reviewed source map. Результат — новая lineage `telegram-dot-workflow-v3`, revision1. Это текущая логика, не старый production revision1.
+4. `operation:"activate"`: проверяет exact source/revision и подписанную v2 readiness, фиксирует активацию в Sender и проверяет native webhook для `message` и `callback_query`. Обработчик нажатий принимает только решения по подписанным запросам одобрения. Не выполнять исторические upgrades: их здесь нет.
 5. После каждого шага читать результат. При uncertain не повторять; использовать status/readback и разбирать точный blocker. Pause/resume/drain — отдельные разрешённые операции, не автоматический retry-loop. Они требуют того же свежего reviewed profile, точных owner/bot/chat/sender и rich-only flags; неопределённый intent не сбрасывается.
 
 ## 6. Темы и один реальный обмен

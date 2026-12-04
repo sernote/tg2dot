@@ -50,6 +50,8 @@ def verify(archive, tmp, cache):
     run([sys.executable, 'tools/check-package.py'])
     run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tools/tests', '-v'])
     run(['node', '--test', 'tools/tests/pre-read-timing.test.mjs'])
+    # Verify the unconfigured source against its published pin before configure rehashes it.
+    run(['node', 'scripts/build-serverless-bundle.mjs'], root/'sender')
     run([sys.executable, 'tools/test-setup.py'])
     config = dict(sender_project_id='appgprj_fixture_sender', receiver_project_id='appgprj_fixture_receiver',
                   receiver_origin='https://Receiver.Example.com:443/', verified_bot_id=200000002,

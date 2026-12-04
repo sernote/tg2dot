@@ -1,4 +1,6 @@
-# Проверка исходников 2026-11-01
+# Проверка исходников
+
+Данные в таблице ниже относятся к локальной проверке 1 ноября 2026 года. Актуальные результаты для каждого изменения публикует CI соответствующего pull request.
 
 Среда: Node.js 24.19.0, npm 11.9.0, Python 3.12.14. Проверки локальные,
 с синтетическими владельцем/ботом/адресами; production не является тестовым стендом.
@@ -45,12 +47,7 @@ bytes: порядок, timestamp, permissions и compression заданы явн
 
 ## Source profile
 
-Новая установка: native revision 0 → lineage `telegram-dot-lite-recovery-v1`, revision 1.
-Native installation map: 22 модуля; полный reviewed pool: 27.
-Unconfigured pool SHA-256:
-`ef315553161c6c430b366e5ae288187b9e11cf315f92351836079e81bc00db49`.
-Generated bundle: 235825 bytes. Конфигуратор меняет digest для нового Receiver origin;
-это собственный portable pin, не журнал или migration другой установки.
+Проверяемые lineage, revision, перечень модулей и SHA-256 ненастроенного native pool указаны в [reviewed/current.json](sender/serverless/reviewed/current.json). Сборка сверяет с ними исходники. Конфигуратор пересчитывает digest с origin конкретного Receiver до первой публикации. Сгенерированный runtime bundle и `SHA256SUMS` создаются соответственно при сборке и упаковке.
 
 ## Сквозные сценарии и пределы доказательств
 

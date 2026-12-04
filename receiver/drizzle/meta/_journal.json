@@ -5,57 +5,8 @@
     {
       "idx": 0,
       "version": "6",
-      "when": 1790804740354,
-      "tag": "0000_bumpy_korg",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "6",
-      "when": 1790805393158,
-      "tag": "0001_bright_iceman",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "6",
-      "when": 1790811997862,
-      "tag": "0002_parched_penance",
-      "breakpoints": true
-    },
-    {
-      "idx": 3,
-      "version": "6",
-      "when": 1790812956867,
-      "tag": "0003_concerned_blur",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "6",
-      "when": 1792836921743,
-      "tag": "0004_callback_timing",
-      "breakpoints": true
-    },
-    {
-      "idx": 5,
-      "version": "6",
-      "when": 1792926115740,
-      "tag": "0005_native_ux",
-      "breakpoints": true
-    },
-    {
-      "idx": 6,
-      "version": "6",
-      "when": 1792969056481,
-      "tag": "0006_choice_subscription",
-      "breakpoints": true
-    },
-    {
-      "idx": 7,
-      "version": "6",
-      "when": 1793028249984,
-      "tag": "0007_pink_marauders",
+      "when": 1796343088577,
+      "tag": "0000_baseline",
       "breakpoints": true
     }
   ]

@@ -37,6 +37,16 @@ class ReleaseTests(unittest.TestCase):
             (root/'README.md').write_text('source')
             self.assertEqual(pack.source_files(root), [('README.md', b'source')])
 
+    def test_release_regenerates_manifest_and_excludes_local_build_products(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            for rel in ('SHA256SUMS', 'sender/lib/serverless-runtime-bundle.mjs',
+                        'sender/serverless/tgcloud/lib/ux-contract.js', 'shared/ux-contract.mjs'):
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('fixture')
+            self.assertEqual(pack.source_files(root), [('shared/ux-contract.mjs', b'fixture')])
+
     def test_manifest_detects_tampering(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d); zpath = root/'test.zip'

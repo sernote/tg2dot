@@ -3,7 +3,7 @@ import { ATTACHMENT_LIMIT_BYTES } from './message-attachments.mjs';
 /** Owner-bound Telegram event delivery; adapted from the reviewed synthetic callback core. */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { Buffer } from 'node:buffer';
-import {validateReceiptV2,validateRoute,canonicalJson} from './ux-contract.mjs';
+import {validateReceiptV2,validateRoute,canonicalJson} from '../../../shared/ux-contract.mjs';
 export const MAX_ATTEMPTS = 24;
 const DEFAULT_TTL = 86_400_000, MAX_TTL = 604_800_000;
 export const BINDING = Object.freeze({ botId: 100000002, chatId: 100000001, senderId: 100000001 });
@@ -35,7 +35,7 @@ function signingKey(secret) {
   return key;
 }
 function validate(params, subscribe) {
-  if (!object(params) || !['telegram.message','telegram.choice'].includes(params.name)) reject('invalid_event', -32602);
+  if (!object(params) || params.name !== 'telegram.message') reject('invalid_event', -32602);
   if (!empty(params.arguments ?? {})) reject('invalid_arguments', -32602);
   if (!object(params.delivery) || params.delivery.mode !== 'webhook' || Object.keys(params.delivery).some(k => !['mode', 'url', 'secret'].includes(k))) reject('invalid_delivery', -32602);
   if (params.cursor !== undefined && params.cursor !== null) reject('replay_not_supported', -32602);
@@ -72,13 +72,10 @@ async function activeSubscription(ctx) {
   return row;
 }
 async function discard(response) { try { await response.body?.cancel(); } catch { /* Preserve authoritative HTTP outcome. */ } }
-async function signedPost(subscription, body, id, ctx, verification = false, eventName = 'telegram.message') {
+async function signedPost(subscription, body, id, ctx, verification = false) {
   await checkOwner(ctx); await checkLease(ctx);
-  const choice = eventName === 'telegram.choice';
-  const message = choice ? await activeSubscription(ctx) : null;
-  const current = choice ? await choiceSubscriptionFor(ctx, message) : await subscriptionFor(ctx);
-  if (choice && (!choiceBinding(current, message, ctx.userId) || !verification && !choiceRegistrationActive(current, message, ctx.userId, ctx.now()))) reject('choice_registration_unsupported');
-  if (current?.id !== subscription.id || !choice && current.state === 'closed' || (!verification && (current.state !== 'active' || current.expires_at <= ctx.now()))) reject('subscription_inactive');
+  const current = await subscriptionFor(ctx);
+  if (current?.id !== subscription.id || current.state === 'closed' || (!verification && (current.state !== 'active' || current.expires_at <= ctx.now()))) reject('subscription_inactive');
   await checkLease(ctx);
   if (!publicFetchConfirmed()) reject('callback_transport_unverified');
   const url = callbackUrl(subscription.url), timestamp = String(Math.floor(ctx.now() / 1000)), signed = id + '.' + timestamp + '.' + body;
@@ -95,9 +92,9 @@ async function limitedJson(response) {
   const data = new Uint8Array(size); let offset = 0; for (const p of parts) { data.set(p, offset); offset += p.length; }
   try { return JSON.parse(new TextDecoder().decode(data)); } catch { reject('challenge_failed'); }
 }
-async function verify(subscription, ctx, eventName = 'telegram.message') {
+async function verify(subscription, ctx) {
   const challenge = crypto.randomUUID() + crypto.randomUUID(), body = JSON.stringify({ type: 'verification', challenge });
-  const response = await signedPost(subscription, body, 'verify_' + crypto.randomUUID(), ctx, true, eventName);
+  const response = await signedPost(subscription, body, 'verify_' + crypto.randomUUID(), ctx, true);
   if (!response.ok) { await discard(response); reject(response.status >= 500 ? 'http_5xx' : response.status >= 400 ? 'http_4xx' : 'challenge_failed'); }
   const echoed = (await limitedJson(response))?.challenge;
   const expected = Buffer.from(challenge), actual = typeof echoed === 'string' ? Buffer.from(echoed) : Buffer.alloc(0);
@@ -112,12 +109,7 @@ export async function eventLifecycle(method, params, dependencies) {
     const input = validate(params, method === 'events/subscribe'), id = identity(ctx.userId, input.url, params.name);
     return { value: await withLock(ctx, async () => {
       await checkOwner(ctx); let row = await subscriptionFor(ctx);
-      if(params.name==='telegram.choice') {
-        return choiceLifecycle(method, input, id, ctx);
-      }
       if (method === 'events/unsubscribe') {
-        if(row?.id===id && await hasChoiceRegistrations(ctx))await fencedWrite(ctx,"UPDATE telegram_ux_event_registrations SET state='disabled' WHERE subscription_id=? AND event_name='telegram.choice' AND $FENCE",[row.id],false);
-        if(row?.id===id && await hasChoiceSubscriptions(ctx))await fencedWrite(ctx,"UPDATE receiver_choice_subscription SET state='closed',secret=NULL,previous_secret=NULL,previous_until=NULL WHERE user_id=? AND message_subscription_id=? AND url=? AND $FENCE",[ctx.userId,row.id,row.url],false);
         if (row?.id === id) await fencedWrite(ctx, "UPDATE receiver_subscription SET state='closed',secret=NULL,previous_secret=NULL,previous_until=NULL,url=NULL WHERE singleton=1 AND user_id=? AND $FENCE", [ctx.userId]);
         return {};
       }
@@ -159,32 +151,27 @@ export async function armReceiver(args, dependencies) {
 function validItem(item) { return object(item) && Number.isSafeInteger(item.updateId) && item.updateId >= 0 && Number.isSafeInteger(item.messageId) && item.messageId > 0 && Number.isSafeInteger(item.messageDate) && item.messageDate > 0 && typeof item.text === 'string' && item.text.length <= ((item.kind??'text')==='text'?16384:1024) && (item.text.length > 0 || (Array.isArray(item.attachments) && item.attachments.length === 1)) && (item.kind === undefined || ['text','photo','document','voice','audio'].includes(item.kind)) && (item.attachments === undefined || (Array.isArray(item.attachments) && item.attachments.length <= 1 && JSON.stringify(item.attachments).length <= 2048)) && (item.context === undefined || (object(item.context) && JSON.stringify(item.context).length <= 16384)); }
 const deliveryFor = (ctx, id) => ctx.db.prepare('SELECT * FROM telegram_updates WHERE update_id=? AND user_id=?').bind(id, ctx.userId).first();
 const backoff = attempts => Math.min(300_000, 1000 * 2 ** Math.min(attempts - 1, 20));
-/** Deliver one already-admitted durable event under its existing lease.
- * Message behavior is unchanged; choices add registration fences and explicitly
- * retryable support/subscription preflight failures, never message admission. */
-async function deliverStoredEvent(row, subscription, ctx, eventName = 'telegram.message') {
-  const choice = eventName === 'telegram.choice';
+/** Deliver one already-admitted durable event under its existing lease. */
+async function deliverStoredEvent(row, subscription, ctx) {
   if (row.state === 'accepted') return { status: 200, event_id: row.event_id, duplicate: true };
-  if (!choice && (row.state === 'sending' || row.result_code === 'callback_network_uncertain')) return {status:503,code:'delivery_outcome_uncertain'};
+  if (row.state === 'sending' || row.result_code === 'callback_network_uncertain') return {status:503,code:'delivery_outcome_uncertain'};
   if (row.state === 'failed') return { status: 503, code: row.result_code ?? 'delivery_failed' };
   if (row.attempts >= MAX_ATTEMPTS) {
     await fencedWrite(ctx, "UPDATE telegram_updates SET state='failed',result_code='delivery_outcome_uncertain' WHERE update_id=? AND user_id=? AND subscription_id=? AND $FENCE", [row.update_id, ctx.userId, subscription.id]);
     return { status: 503, code: 'delivery_outcome_uncertain' };
   }
   if (row.next_attempt_at && row.next_attempt_at > ctx.now()) return { status: 503, code: 'delivery_backoff', retry_after: Math.ceil((row.next_attempt_at - ctx.now()) / 1000) };
-  const activeFence = choice
-    ? "EXISTS (SELECT 1 FROM receiver_choice_subscription c JOIN receiver_subscription s ON s.singleton=1 AND s.user_id=c.user_id AND s.id=c.message_subscription_id AND s.url=c.url WHERE c.id=? AND c.user_id=? AND c.state='active' AND c.secret IS NOT NULL AND c.verified_at>0 AND c.verified_at<=? AND c.expires_at>? AND s.state='active' AND s.secret IS NOT NULL AND s.verified_at>0 AND s.verified_at<=? AND s.expires_at>?)"
-    : "EXISTS (SELECT 1 FROM receiver_subscription WHERE singleton=1 AND id=? AND state='active' AND expires_at>?)";
-  const activeArgs = choice ? [subscription.id,ctx.userId,ctx.now(),ctx.now(),ctx.now(),ctx.now()] : [subscription.id,ctx.now()];
+  const activeFence = "EXISTS (SELECT 1 FROM receiver_subscription WHERE singleton=1 AND id=? AND state='active' AND expires_at>?)";
+  const activeArgs = [subscription.id,ctx.now()];
   await fencedWrite(ctx, "UPDATE telegram_updates SET state='sending',attempts=attempts+1 WHERE update_id=? AND user_id=? AND subscription_id=? AND attempts=? AND attempts<24 AND " + activeFence + " AND $FENCE", [row.update_id, ctx.userId, subscription.id, row.attempts, ...activeArgs]);
   // Attempt includes signedPost preflight checks; response time means HTTP headers
   // received, not platform dispatch or model reading. Persist in existing write.
   const callbackStarted = ctx.now(); let callbackResponse = null;
   let status = null, code = 'callback_network_uncertain', accepted = false, retry = true;
   try {
-    const response = await signedPost(subscription, row.envelope, row.event_id, ctx, false, eventName); callbackResponse = ctx.now(); status = response.status; accepted = response.ok;
+    const response = await signedPost(subscription, row.envelope, row.event_id, ctx, false); callbackResponse = ctx.now(); status = response.status; accepted = response.ok;
     retry = status === 429 || status >= 500; code = accepted ? null : status >= 300 && status < 400 ? 'callback_redirect_refused' : 'callback_rejected'; await discard(response);
-  } catch (e) { code = reason(e); retry = choice && (code === 'callback_network_uncertain' || ['choice_registration_unsupported', 'subscription_inactive', 'subscription_expired'].includes(code)); }
+  } catch (e) { code = reason(e); retry = false; }
   const attempts = row.attempts + 1, state = accepted ? 'accepted' : retry && attempts < MAX_ATTEMPTS ? 'pending' : 'failed';
   const next = state === 'pending' ? ctx.now() + backoff(attempts) : null;
   if (retry && !accepted && attempts >= MAX_ATTEMPTS) code = 'delivery_attempt_limit';
@@ -258,6 +245,18 @@ export async function readBridgeMessage(args, dependencies) {
     return { ok: true, event_id: row.event_id, type: row.kind, text: row.text, context: storedContext, ...(ux?{route:ux.route,source:ux.source,choice:ux.choice}:{}), attachments, receipt, timing: { scope: 'receiver_delivery_and_read_handler', ...deliveryTiming(row), read_started_at_ms: readStarted, read_finished_at_ms: ctx.now() } };
   } catch (e) { return { ok: false, code: reason(e) }; }
 }
+export async function bridgeInstallState(dependencies) {
+  const ctx = context(dependencies);
+  if (!publicFetchConfirmed()) return 'callback_transport_unavailable';
+  try {
+    await activeSubscription(ctx);
+  } catch (error) {
+    if (error instanceof EventError && ['subscription_expired', 'subscription_inactive'].includes(error.reason)) return 'subscription_missing';
+    throw error;
+  }
+  return await controlFor(ctx) ? 'ready' : 'not_armed';
+}
+
 export async function bridgeReadiness(args, dependencies) {
   const ctx = context(dependencies);
   try {
@@ -276,82 +275,17 @@ export async function bridgeStatus(dependencies) {
   const counts = (await ctx.db.prepare('SELECT state,COUNT(*) AS count FROM telegram_updates WHERE user_id=? GROUP BY state').bind(ctx.userId).all()).results;
   const queue = { pending: 0, sending: 0, accepted: 0, failed: 0 }; for (const row of counts) if (Object.hasOwn(queue, row.state)) queue[row.state] = row.count;
   const recent = (await ctx.db.prepare('SELECT event_id,state,attempts,result_code,http_status,next_attempt_at,callback_attempt_started_at_ms,callback_response_at_ms,first_callback_accepted_at_ms FROM telegram_updates WHERE user_id=? ORDER BY received_at DESC,update_id DESC LIMIT 5').bind(ctx.userId).all()).results;
-  return { armed: !!control, accept_after: control?.accept_after ?? null, subscription_state: sub ? sub.state === 'active' && sub.expires_at <= ctx.now() ? 'expired' : sub.state : 'none', subscription_expires_at: sub?.expires_at ?? null, signing_material_present: !!sub?.secret, public_fetch_confirmed: publicFetchConfirmed(), choice_event_discoverable:true, choice_registration_active:!!sub && sub.state==='active' && sub.expires_at>ctx.now() && await choiceRegistered(ctx,sub), choice_readiness_scope:'local_registration_only_not_agent_wake', max_delivery_attempts: MAX_ATTEMPTS, max_retry_backoff_seconds: 300, queue, recent };
+  return { armed: !!control, accept_after: control?.accept_after ?? null, subscription_state: sub ? sub.state === 'active' && sub.expires_at <= ctx.now() ? 'expired' : sub.state : 'none', subscription_expires_at: sub?.expires_at ?? null, signing_material_present: !!sub?.secret, public_fetch_confirmed: publicFetchConfirmed(), max_delivery_attempts: MAX_ATTEMPTS, max_retry_backoff_seconds: 300, queue, recent };
 }
 
-// Shared delivery primitives for the distinct choice branch, not a message adapter.
-async function hasChoiceRegistrations(ctx) {
-  return !!await ctx.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='telegram_ux_event_registrations'").first();
-}
-async function hasChoiceSubscriptions(ctx) {
-  return !!await ctx.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='receiver_choice_subscription'").first();
-}
-async function choiceSubscriptionFor(ctx, message) {
-  if (!message?.url || !await hasChoiceSubscriptions(ctx)) return null;
-  return ctx.db.prepare('SELECT * FROM receiver_choice_subscription WHERE id=? AND user_id=? AND message_subscription_id=? AND url=?')
-    .bind(identity(ctx.userId,message.url,'telegram.choice'),ctx.userId,message.id,message.url).first();
-}
-function choiceBinding(row, message, userId) {
-  return !!row && !!message?.url && row.user_id === userId && message.user_id === userId
-    && row.message_subscription_id === message.id && row.url === message.url
-    && row.id === identity(userId,message.url,'telegram.choice');
-}
-export function choiceRegistrationActive(row, message, userId, now) {
-  if (!choiceBinding(row,message,userId) || row.state !== 'active' || message.state !== 'active'
-    || !row.secret || !message.secret || !Number.isSafeInteger(row.expires_at) || row.expires_at <= now
-    || !Number.isSafeInteger(message.expires_at) || message.expires_at <= now
-    || !Number.isSafeInteger(row.verified_at) || row.verified_at <= 0 || row.verified_at > now
-    || !Number.isSafeInteger(message.verified_at) || message.verified_at <= 0 || message.verified_at > now) return false;
-  try { return callbackUrl(row.url) === row.url && !!signingKey(row.secret) && !!signingKey(message.secret); } catch { return false; }
-}
-async function choiceRegistered(ctx,subscription) {
-  return publicFetchConfirmed() && choiceRegistrationActive(await choiceSubscriptionFor(ctx,subscription),subscription,ctx.userId,ctx.now());
-}
-async function activeChoiceSubscription(ctx, message) {
-  const row = await choiceSubscriptionFor(ctx,message);
-  if (!publicFetchConfirmed() || !choiceRegistrationActive(row,message,ctx.userId,ctx.now())) reject('choice_registration_unsupported');
-  return row;
-}
-async function choiceLifecycle(method, input, id, ctx) {
-  if (!await hasChoiceSubscriptions(ctx)) reject('choice_registration_unsupported');
-  const message = await activeSubscription(ctx);
-  if (message.url !== input.url) reject('choice_subscription_mismatch',-32602);
-  // A message registration is the immutable destination anchor, never signing authority for choice.
-  if (!Number.isSafeInteger(message.verified_at) || message.verified_at <= 0 || message.verified_at > ctx.now()) reject('subscription_inactive');
-  let row = await choiceSubscriptionFor(ctx,message);
-  if (method === 'events/unsubscribe') {
-    if (row) await fencedWrite(ctx,"UPDATE receiver_choice_subscription SET state='closed',secret=NULL,previous_secret=NULL,previous_until=NULL WHERE id=? AND user_id=? AND message_subscription_id=? AND url=? AND $FENCE",[id,ctx.userId,message.id,input.url]);
-    return {};
-  }
-  const now = ctx.now();
-  if (!row) {
-    await fencedWrite(ctx,"INSERT INTO receiver_choice_subscription(id,user_id,message_subscription_id,url,state,verification_window_started_at,expires_at,verification_attempts) SELECT ?,?,?,?,'pending',?,?,0 WHERE $FENCE",[id,ctx.userId,message.id,input.url,now,now+input.ttl]);
-    row = await choiceSubscriptionFor(ctx,message);
-  }
-  const cached = choiceRegistrationActive(row,message,ctx.userId,now) && row.secret === input.secret && row.verified_at > now-120_000;
-  if (!cached) {
-    const recent = row.verification_window_started_at > now-120_000;
-    if (recent && row.verification_attempts >= 3) reject('verification_attempt_limit');
-    await fencedWrite(ctx,'UPDATE receiver_choice_subscription SET verification_attempts=?,verification_window_started_at=? WHERE id=? AND user_id=? AND $FENCE',[recent?row.verification_attempts+1:1,recent?row.verification_window_started_at:now,id,ctx.userId]);
-    await verify({id,url:input.url,secret:input.secret},ctx,'telegram.choice');
-  }
-  await checkOwner(ctx);
-  const currentMessage = await activeSubscription(ctx);
-  if (!choiceBinding(row,currentMessage,ctx.userId)) reject('choice_subscription_mismatch');
-  const rotated = row.state === 'active' && row.secret && row.secret !== input.secret;
-  const previous = rotated ? row.secret : row.previous_until > now ? row.previous_secret : null;
-  const until = rotated ? now+120_000 : row.previous_until > now ? row.previous_until : null;
-  await fencedWrite(ctx,"UPDATE receiver_choice_subscription SET state='active',secret=?,previous_secret=?,previous_until=?,expires_at=?,verified_at=? WHERE id=? AND user_id=? AND message_subscription_id=? AND url=? AND $FENCE",[input.secret,previous??null,until??null,now+input.ttl,cached?row.verified_at:now,id,ctx.userId,message.id,input.url]);
-  return {id,refreshBefore:new Date(now+input.ttl).toISOString(),cursor:null,truncated:false};
-}
 async function ensureUxMetadata(ctx,row,ux) {
-  const values=[canonicalJson(ux.route),canonicalJson(ux.source),ux.choice===null?null:canonicalJson(ux.choice)];
-  await fencedWrite(ctx,`INSERT OR IGNORE INTO telegram_ux_event_metadata(update_id,route_json,source_json,choice_json) SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM telegram_updates WHERE update_id=? AND user_id=? AND context_json=?) AND $FENCE`,[row.update_id,...values,row.update_id,ctx.userId,row.context_json],false);
+  const values=[canonicalJson(ux.route),canonicalJson(ux.source)];
+  await fencedWrite(ctx,`INSERT OR IGNORE INTO telegram_ux_event_metadata(update_id,route_json,source_json) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM telegram_updates WHERE update_id=? AND user_id=? AND context_json=?) AND $FENCE`,[row.update_id,...values,row.update_id,ctx.userId,row.context_json],false);
   return uxMetadataMatches(ctx,row,ux);
 }
 async function uxMetadataMatches(ctx,row,ux) {
-  const values=[canonicalJson(ux.route),canonicalJson(ux.source),ux.choice===null?null:canonicalJson(ux.choice)];
+  const values=[canonicalJson(ux.route),canonicalJson(ux.source)];
   const saved=await ctx.db.prepare('SELECT * FROM telegram_ux_event_metadata WHERE update_id=?').bind(row.update_id).first();
-  return saved?.route_json===values[0] && saved.source_json===values[1] && saved.choice_json===values[2];
+  return saved?.route_json===values[0] && saved.source_json===values[1];
 }
-export const eventDelivery=Object.freeze({context,checkOwner,activeSubscription,controlFor,withLock,fencedWrite,deliveryFor,signedPost,discard,reason,reject,backoff,choiceRegistered,choiceSubscriptionFor,choiceBinding,activeChoiceSubscription,ensureUxMetadata,uxMetadataMatches,deliveryTiming,deliverStoredEvent});
+export const eventDelivery=Object.freeze({context,checkOwner,activeSubscription,controlFor,withLock,fencedWrite,deliveryFor,signedPost,discard,reason,reject,backoff,ensureUxMetadata,uxMetadataMatches,deliveryTiming,deliverStoredEvent});

@@ -32,5 +32,5 @@ test('lite status maps foreign owner to 403 and storage failure to redacted 503'
  const req=()=>new Request('https://sender.example.invalid/api/status',{headers:{'oai-authenticated-user-id':'owner-b'}});
  const db={prepare(){return {first:async()=>({user_id:'owner-a'})}}};
  assert.equal((await worker.fetch(req(),{DB:db})).status,403);
- const failed=await worker.fetch(req(),{});assert.equal(failed.status,503);assert.deepEqual(await failed.json(),{error:'Storage unavailable'});
+ const failed=await worker.fetch(req(),{});assert.equal(failed.status,503);assert.deepEqual(await failed.json(),{error:'storage_unavailable'});
 });

@@ -28,11 +28,11 @@ export const telegramServerlessNativeMigration=sqliteTable('telegram_serverless_
 export const telegramUxAttemptMetadata=sqliteTable('telegram_ux_attempt_metadata',{
   transportKey:text('transport_key').primaryKey(),userId:text('user_id').notNull(),
   payloadVersion:integer('payload_version').notNull(),payloadSha256:text('payload_sha256').notNull(),
-  routeJson:text('route_json').notNull(),contentKind:text('content_kind').notNull(),questionId:text('question_id'),replyMessageId:integer('reply_message_id'),topicKey:text('topic_key'),
+  routeJson:text('route_json').notNull(),contentKind:text('content_kind').notNull(),replyMessageId:integer('reply_message_id'),topicKey:text('topic_key'),
 },table=>[check('telegram_ux_reply_target_positive',sql`${table.replyMessageId} > 0`)]);
 export const telegramUxFeatureState=sqliteTable('telegram_ux_feature_state',{
   singleton:integer('singleton').primaryKey(),userId:text('user_id').notNull(),
-  enabled:integer('enabled').notNull().default(0),topicActivationAt:integer('topic_activation_at'),questionAdmissionEnabled:integer('question_admission_enabled').notNull().default(0),
+  enabled:integer('enabled').notNull().default(0),topicActivationAt:integer('topic_activation_at'),
 });
 
 // Explicitly migrated local status leases; no API or timer authority.

@@ -10,7 +10,7 @@ const root=new URL('../tgcloud/',import.meta.url);
 const ZERO_ROW="INSERT OR IGNORE INTO dot_bridge_attempts (attempt_key,kind,owner_id,text_hash,state,attempted_at,telegram_message_id) SELECT :p0,:p1,:p2,:p3,'sending',:p4,:p5 WHERE 0";
 function fixture(t,options={}){
  const sql=new DatabaseSync(':memory:');t.after(()=>sql.close());for(const {sql:ddl} of SCHEMA)sql.exec(ddl);
- if(options.ux){for(const table of UX_SCHEMA)sql.exec(table.sql);sql.exec("INSERT INTO dot_bridge_ux_config VALUES(1,'owner-a',90001,10001,10001,0,NULL,0)");}
+ if(options.ux){for(const table of UX_SCHEMA)sql.exec(table.sql);sql.exec("INSERT INTO dot_bridge_ux_config VALUES(1,'owner-a',90001,10001,10001,0,NULL)");}
  sql.prepare('INSERT INTO dot_bridge_config VALUES(1,?,?,?,?,1)').run('owner-a',90001,10001,10001);
  const tables=SCHEMA.map(x=>x.name),snapshot=()=>JSON.stringify(Object.fromEntries(tables.map(name=>[name,sql.prepare('SELECT * FROM '+name).all()])));
  const before=snapshot(),queries=[],apis=[];let writeCalls=0,configReads=0;
@@ -43,7 +43,7 @@ function fixture(t,options={}){
   const m=new vm.SourceTextModule(readFileSync(new URL(name+'.js',root),'utf8'),{context,identifier:name});cache.set(name,m);
   return m;
  };
- const call=async(input={})=>{const m=await load('endpoints/dotReadOnlyPreflight');if(m.status==='unlinked')await m.link((s,from)=>{assert.ok(['sdk','./ux-contract.js','./ux-rich.js','./ux-questions.js','./ux-topics.js','./ux-schema.js','./ux-status.js','./schema-init.js'].includes(s)||s==='../lib/dotBridge.js');return load(s==='sdk'?'sdk':new URL(s,'file:///'+from.identifier+'.js').pathname.slice(1,-3));});if(m.status!=='evaluated')await m.evaluate();return m.namespace.default(input,{});};
+ const call=async(input={})=>{const m=await load('endpoints/dotReadOnlyPreflight');if(m.status==='unlinked')await m.link((s,from)=>{assert.ok(['sdk','./approvals.js','./ux-contract.js','./ux-rich.js','./ux-topics.js','./ux-schema.js','./ux-status.js','./schema-init.js'].includes(s)||s==='../lib/dotBridge.js');return load(s==='sdk'?'sdk':new URL(s,'file:///'+from.identifier+'.js').pathname.slice(1,-3));});if(m.status!=='evaluated')await m.evaluate();return m.namespace.default(input,{});};
  return {sql,apis,queries,call,unchanged:()=>assert.equal(snapshot(),before),writes:()=>writeCalls};
 }
 test('fixed preflight executes real runtime through EXPLAIN and exact zero-row run without send or changed rows',async t=>{

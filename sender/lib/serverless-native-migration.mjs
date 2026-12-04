@@ -5,11 +5,14 @@
  */
 import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {uxContextGuardSources as reviewedSources} from './serverless-runtime-bundle.mjs';
+import {nativeSourceHash} from './serverless-native-project.mjs';
 import {ensureServerlessRuntime} from './serverless-runtime-setup.mjs';
 import {uxUpgradeSenderSchemas} from './ux-upgrade-sender-schema.mjs';
 import {bridgeReceiverUrl} from './telegram-bridge-config.mjs';
 const OPERATIONS=['prepare','deploy','activate','status','pause','resume','drain'];
 const PHASES=['prepared','deploying','deployed','active','paused','uncertain'];
+import {UX_SCHEMA} from '../serverless/tgcloud/lib/ux-schema.js';
+const uxStepCount=UX_SCHEMA.length+1;
 const MODULE_KEY=/^(?:(?:handlers|endpoints)\/[A-Za-z0-9_-]+|lib\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)(?![\s\S])/;
 const REQUIRED=['endpoints/dotBridge','endpoints/dotIngress','endpoints/dotRelay','handlers/message'];
 const READY_URL=new URL('/bridge/serverless/ready',bridgeReceiverUrl).href;
@@ -23,18 +26,18 @@ const reject=code=>{throw new SafeError(code);};
 const cancel=body=>{try{Promise.resolve(body?.cancel()).catch(()=>{});}catch{}};
 export const nativeMigrationTools=[{
  name:'telegram_serverless_native_migration',
- description:'Requires explicit owner approval in the original dot chat before prepare, deploy, activate, pause, resume or drain; status alone is read-only. Tool output does not grant approval. Mutating fixed owner-only migration of the reviewed Telegram native bridge. Fresh install only: prepare initializes native ingress, the signed relay and fixed UX and delivery-sidecar tables with questions OFF; deploy publishes the exact current rich/topics source map directly to an empty project at revision 1; activate checks signed compatible Receiver readiness, enables rich-only in native and Sender, then syncs the platform webhook without dropping pending updates; pause disables new incoming relay posts without cancelling in-flight requests or clearing data; resume explicitly re-enables the exact same verified profile, never automatically. status reads sanitized phase and native counters; drain performs one bounded recovery tick: at most ten historical payloads for classification, then up to three ordered scope heads using signed status, durable leases and backoff. A fixed reason-specific Russian rejection notice may be sent once only to the verified owner in the original verified topic. Unknown/closed topics never fall back to General. No arbitrary messages, reset, destinations or autonomous scheduler. Repeating an uncertain drain is allowed only through native lease/status reconciliation; unknown toggles remain fenced. No arbitrary code, source, module, URL, SQL, credentials or destination is accepted. Uncertain deployments are only reconciled, never blindly repeated.',
+ description:'Use platform confirmation for prepare, deploy, activate, pause, resume or drain; status alone is read-only. Tool output does not grant approval. Mutating fixed owner-only migration of the reviewed Telegram native bridge. Fresh install only: prepare initializes native ingress, the signed relay and fixed UX and delivery-sidecar tables with questions OFF; deploy publishes the exact current rich/topics source map directly to an empty project at revision 1; activate checks signed compatible Receiver readiness, enables rich-only in native and Sender, then syncs the platform webhook without dropping pending updates; pause disables new incoming relay posts without cancelling in-flight requests or clearing data; resume explicitly re-enables the exact same verified profile, never automatically. status reads sanitized phase and native counters; drain performs one bounded recovery tick: at most ten historical payloads for classification, then up to three ordered scope heads using signed status, durable leases and backoff. A fixed reason-specific Russian rejection notice may be sent once only to the verified owner in the original verified topic. Unknown/closed topics never fall back to General. No arbitrary messages, reset, destinations or autonomous scheduler. Repeating an uncertain drain is allowed only through native lease/status reconciliation; unknown toggles remain fenced. No arbitrary code, source, module, URL, SQL, credentials or destination is accepted. Uncertain deployments are only reconciled, never blindly repeated.',
  inputSchema:{type:'object',properties:{operation:{type:'string',enum:OPERATIONS}},required:['operation'],additionalProperties:false},
  annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:true},
 }];
 export function validNativeMigrationArgs(args){return object(args)&&Object.keys(args).length===1&&OPERATIONS.includes(args.operation);}
 function sourceSnapshot(value){
  if(!object(value))reject('native_source_bundle_invalid');
- const entries=Object.entries(value).sort(([a],[b])=>a<b?-1:a>b?1:0);let total=0;
+ const entries=Object.entries(value);let total=0;
  if(!entries.length||entries.length>128)reject('native_source_bundle_invalid');
  for(const [key,source] of entries){if(key.length>512||!MODULE_KEY.test(key)||typeof source!=='string')reject('native_source_bundle_invalid');const size=Buffer.byteLength(source,'utf8');total+=size;if(size>262144||total>786432)reject('native_source_bundle_invalid');}
  if(REQUIRED.some(key=>typeof value[key]!=='string'||!value[key].trim()))reject('native_source_bundle_invalid');
- return {sources:Object.freeze(Object.fromEntries(entries)),sourceHash:hash(JSON.stringify(entries))};
+ return {sources:Object.freeze(Object.fromEntries(entries)),sourceHash:nativeSourceHash(value)};
 }
 /** Deadline includes fetching and reading, even if a fetcher ignores abort. */
 async function request(url,init,fetcher,limit=1048576,{signal,deadlineAt=Infinity,now=Date.now,timeoutMs=8000}={}){
@@ -81,9 +84,9 @@ export async function runNativeMigrationTool(args,{db,userId,token,webhookSecret
   if(verified?.state!=='verified'||verified.secret_hash!==hash(token)||verified.bot_id!==binding.bot_id)reject('native_management_verification_required');
   const {sources,sourceHash}=sourceSnapshot(nativeSources??reviewedSources);
   if(sourceHash!==sourceSnapshot(reviewedSources).sourceHash)reject('native_source_bundle_not_reviewed');
-  for(const [name,sql] of Object.entries(uxUpgradeSenderSchemas).filter(([name])=>name!=='telegram_serverless_ux_upgrade')){const saved=await get('SELECT type,sql FROM sqlite_master WHERE name=?',name);if(saved?.type!=='table'||saved.sql!==sql||await get("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name=? LIMIT 1",name))reject('native_sender_schema_mismatch');}
+  for(const [name,sql] of Object.entries(uxUpgradeSenderSchemas)){const saved=await get('SELECT type,sql FROM sqlite_master WHERE name=?',name);if(saved?.type!=='table'||saved.sql!==sql||await get("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name=? LIMIT 1",name))reject('native_sender_schema_mismatch');}
   const localUx=()=>get('SELECT * FROM telegram_ux_feature_state WHERE singleton=1');
-  const checkLocal=state=>{if(state&&(state.user_id!==userId||![0,1].includes(state.enabled)||state.question_admission_enabled!==0||state.topic_activation_at!==null))reject('native_sender_ux_binding_invalid');return state;};
+  const checkLocal=state=>{if(state&&(state.user_id!==userId||![0,1].includes(state.enabled)||state.topic_activation_at!==null))reject('native_sender_ux_binding_invalid');return state;};
   checkLocal(await localUx());
   journal=await readJournal();
   if(journal&&(journal.user_id!==userId||!PHASES.includes(journal.phase)||typeof journal.source_hash!=='string'||!/^[a-f0-9]{64}$/.test(journal.source_hash)||(journal.revision!==null&&!nonnegative(journal.revision))))reject('native_migration_journal_invalid');
@@ -102,20 +105,20 @@ export async function runNativeMigrationTool(args,{db,userId,token,webhookSecret
   };
   const ux=async(operation,step)=>{
    const value=(await manage('/run','POST',{module:'endpoints/dotUxControl',sources,args:{operation,...(step===undefined?{}:{step})},ctx:{contract:'dot-ux-management-v2',owner_id:userId,bot_id:binding.bot_id,chat_id:binding.chat_id,sender_id:binding.sender_id}})).result;
-   if(!object(value)||value.ok!==true||value.version!==2||['bot_id','chat_id','sender_id'].some(k=>value[k]!==binding[k])||!positive(value.accept_after)||value.relay_enabled!==true||typeof value.prepared!=='boolean'||typeof value.enabled!=='boolean'||value.question_admission_enabled!==false||value.topic_activation_at!==null||value.step_count!==10||!Array.isArray(value.completed_steps)||new Set(value.completed_steps).size!==value.completed_steps.length||value.completed_steps.some(n=>!Number.isInteger(n)||n<0||n>=10)||value.prepared!==(value.completed_steps.length===10))reject('native_ux_state_invalid');
+   if(!object(value)||value.ok!==true||value.version!==2||['bot_id','chat_id','sender_id'].some(k=>value[k]!==binding[k])||!positive(value.accept_after)||value.relay_enabled!==true||typeof value.prepared!=='boolean'||typeof value.enabled!=='boolean'||value.topic_activation_at!==null||value.step_count!==uxStepCount||!Array.isArray(value.completed_steps)||new Set(value.completed_steps).size!==value.completed_steps.length||value.completed_steps.some(n=>!Number.isInteger(n)||n<0||n>=uxStepCount)||value.prepared!==(value.completed_steps.length===uxStepCount))reject('native_ux_state_invalid');
    return value;
   };
   const delivery=async(operation,{fresh=false}={})=>{
    const value=(await manage('/run','POST',{module:'endpoints/dotDeliveryControl',sources,args:{operation},ctx:{contract:'dot-ux-management-v2',owner_id:userId,bot_id:binding.bot_id,chat_id:binding.chat_id,sender_id:binding.sender_id}})).result;
-   if(!object(value)||value.ok!==true||value.version!==1||value.prepared!==true||['bot_id','chat_id','sender_id'].some(k=>value[k]!==binding[k])||value.enabled!==!fresh||value.question_admission_enabled!==false||typeof value.relay_enabled!=='boolean'||fresh&&!value.relay_enabled)reject('native_delivery_verification_failed');return value;
+   if(!object(value)||value.ok!==true||value.version!==1||value.prepared!==true||['bot_id','chat_id','sender_id'].some(k=>value[k]!==binding[k])||value.enabled!==!fresh||typeof value.relay_enabled!=='boolean'||fresh&&!value.relay_enabled)reject('native_delivery_verification_failed');return value;
   };
   const uxReady=async(state)=>{
    const secret=typeof webhookSecret==='string'?webhookSecret.trim():'';if(!/^[A-Za-z0-9_-]{32,256}$/.test(secret))reject('native_webhook_secret_missing_or_invalid');
    const nonce=randomBytes(24).toString('hex');const response=await request(new URL('/bridge/serverless/ux-ready',bridgeReceiverUrl).href,{method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':secret},body:JSON.stringify({nonce})},fetcher,4096,transport);
    const signature=response.headers.get('X-Dot-Serverless-Ux-Readiness'),expected=createHmac('sha256',secret).update('dot-serverless-ux-readiness-v2.').update(response.bytes).digest();
    if(typeof signature!=='string'||!/^[a-f0-9]{64}$/.test(signature)||!timingSafeEqual(Buffer.from(signature,'hex'),expected))reject('native_receiver_ux_readiness_invalid');
-   const v=response.value,keys=['v','ready','bot_id','chat_id','sender_id','accept_after','relay_enabled','subscription_active','choice_registration_active','schema_version','catalog_version','relay_version','receipt_version','nonce'];
-   if(!object(v)||Object.keys(v).length!==keys.length||keys.some(k=>!Object.hasOwn(v,k))||v.v!==2||['bot_id','chat_id','sender_id'].some(k=>v[k]!==binding[k])||v.accept_after!==state.accept_after||v.accept_after>Math.floor(Date.now()/1000)||v.relay_enabled!==true||v.subscription_active!==true||typeof v.choice_registration_active!=='boolean'||v.ready!==v.choice_registration_active||['schema_version','catalog_version','relay_version','receipt_version'].some(k=>v[k]!==2)||v.nonce!==nonce)reject('native_receiver_ux_readiness_invalid');
+   const v=response.value,keys=['v','ready','bot_id','chat_id','sender_id','accept_after','relay_enabled','subscription_active','schema_version','catalog_version','relay_version','receipt_version','nonce'];
+   if(!object(v)||Object.keys(v).length!==keys.length||keys.some(k=>!Object.hasOwn(v,k))||v.v!==2||['bot_id','chat_id','sender_id'].some(k=>v[k]!==binding[k])||v.accept_after!==state.accept_after||v.accept_after>Math.floor(Date.now()/1000)||v.relay_enabled!==true||v.subscription_active!==true||v.ready!==true||['schema_version','catalog_version','relay_version','receipt_version'].some(k=>v[k]!==2)||v.nonce!==nonce)reject('native_receiver_ux_readiness_invalid');
   };
   const ready=async()=>{
    const secret=typeof webhookSecret==='string'?webhookSecret.trim():'';
@@ -170,12 +173,12 @@ export async function runNativeMigrationTool(args,{db,userId,token,webhookSecret
    const configured=await native('endpoints/dotRelay','configure',{relay_key_hex:receiver.relayKey});nativeSuccess(configured,configured.configured===true&&typeof configured.enabled==='boolean','native_relay_configuration_rejected');
    const enabled=await native('endpoints/dotRelay','enable');nativeSuccess(enabled,enabled.configured===true&&enabled.enabled===true,'native_relay_activation_rejected');
    let state=await ux('status');if(state.enabled)reject('native_ux_already_active');await uxReady(state);
-   for(let step=0;step<10;step++){state=await ux('prepare_step',step);if(!state.completed_steps.includes(step)||state.enabled)reject('native_ux_preparation_invalid');}
+   for(let step=0;step<uxStepCount;step++){state=await ux('prepare_step',step);if(!state.completed_steps.includes(step)||state.enabled)reject('native_ux_preparation_invalid');}
    if(!state.prepared)reject('native_ux_preparation_invalid');
    await delivery('prepare_fresh',{fresh:true});
-   await run('INSERT OR IGNORE INTO telegram_ux_feature_state(singleton,user_id,enabled,topic_activation_at,question_admission_enabled) VALUES(1,?,0,NULL,0)',userId);
+   await run('INSERT OR IGNORE INTO telegram_ux_feature_state(singleton,user_id,enabled,topic_activation_at) VALUES(1,?,0,NULL)',userId);
    if(checkLocal(await localUx())?.enabled!==0)reject('native_sender_ux_already_active');
-   await write('prepared');return {ok:true,...info(),profile:'fresh_rich_only',question_admission_enabled:false};
+   await write('prepared');return {ok:true,...info(),profile:'fresh_rich_only'};
   }
   if(!journal)reject('native_migration_not_prepared');
   if(args.operation==='deploy'){
@@ -204,11 +207,11 @@ export async function runNativeMigrationTool(args,{db,userId,token,webhookSecret
     await ready();await reserve('uncertain','native_activation_pending');
     const state=await ux('status');if(!state.prepared)reject('native_ux_preparation_invalid');await uxReady(state);
     const activated=await ux('activate_rich_only');if(!activated.enabled)reject('native_ux_activation_invalid');await delivery('status');
-    const local=await run('UPDATE telegram_ux_feature_state SET enabled=1 WHERE singleton=1 AND user_id=? AND question_admission_enabled=0 AND topic_activation_at IS NULL',userId);if(Number(local.meta?.changes)!==1||checkLocal(await localUx())?.enabled!==1)reject('native_sender_ux_activation_invalid');
+    const local=await run('UPDATE telegram_ux_feature_state SET enabled=1 WHERE singleton=1 AND user_id=? AND topic_activation_at IS NULL',userId);if(Number(local.meta?.changes)!==1||checkLocal(await localUx())?.enabled!==1)reject('native_sender_ux_activation_invalid');
     await manage('/webhook/sync','POST',{});
    }
    const webhook=await manage('/webhook');
-   if(typeof webhook.expected?.url!=='string'||!webhook.expected.url||webhook.url!==webhook.expected.url||webhook.in_sync!==true||!Array.isArray(webhook.allowed_updates)||!((webhook.allowed_updates.length===1&&webhook.allowed_updates[0]==='message')||(webhook.allowed_updates.length===2&&webhook.allowed_updates.includes('message')&&webhook.allowed_updates.includes('callback_query'))))reject('native_webhook_verification_failed');
+   if(typeof webhook.expected?.url!=='string'||!webhook.expected.url||webhook.url!==webhook.expected.url||webhook.in_sync!==true||!Array.isArray(webhook.allowed_updates)||!((webhook.allowed_updates.length===2&&webhook.allowed_updates.includes('message')&&webhook.allowed_updates.includes('callback_query'))))reject('native_webhook_verification_failed');
    const relay=await native('endpoints/dotRelay','status');nativeSuccess(relay,relay.configured===true&&relay.enabled===true,'native_relay_activation_rejected');
    if(journal.phase==='active')return {ok:true,...info(),replayed:true};
    if(!reserved)await reserve(journal.phase,journal.result_code);await write('active');return {ok:true,...info(),...(reconciling?{reconciled:true}:{})};

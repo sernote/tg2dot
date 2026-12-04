@@ -3,14 +3,16 @@ import assert from 'node:assert/strict';
 import worker, { handleMcp, acceptTelegramUpdate, handleBridgeReady } from '../worker/index.js';
 import { database } from './helpers/database.mjs';
 import { messageContext } from '../worker/lib/message-context.mjs';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 const secret = 'test_only_webhook_secret_abcdefghijklmnopqrstuvwxyz';
 const rpc = (method, params = {}, user) => new Request('https://receiver.test/mcp', {
   method: 'POST', headers: { 'content-type': 'application/json', ...(user ? { 'oai-authenticated-user-id': user } : {}) },
   body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
 });
-const bootstrap = user => rpc('tools/call', { name: 'bootstrap_receiver_owner', arguments: {} }, user);
-const privateBootstrap = (user, env) => handleMcp(bootstrap(user), env, { privateBootstrapBuild: true });
+const bootstrapNonce = 'a1'.repeat(32);
+const setup = { bootstrapSha256: createHash('sha256').update(bootstrapNonce).digest('hex') };
+const bootstrap = (user, args = { nonce: bootstrapNonce }) => rpc('tools/call', { name: 'bootstrap_receiver_owner', arguments: args }, user);
+const privateBootstrap = (user, env) => handleMcp(bootstrap(user), env, setup);
 const update = (id = 1) => ({ update_id: id, message: { message_id: id, date: 1790794251,
   from: { id: 100000001, is_bot: false }, chat: { id: 100000001, type: 'private' }, text: 'Hello from the private chat' } });
 const incoming = (payload, token = secret) => new Request('https://receiver.test/telegram/webhook', {
@@ -27,31 +29,42 @@ async function ownerEnv() {
   assert.equal((await privateBootstrap('new-site-owner', env)).status, 200);
   return { ...db, env };
 }
-test('bootstrap rejects anonymous and caller-supplied owner identity', async () => {
+test('one-time bootstrap requires the configured nonce and authenticated owner', async () => {
   const { DB, sql } = database();
-  assert.equal((await privateBootstrap(undefined, { DB })).status, 401);
-  assert.equal((await handleMcp(rpc('tools/call', { name: 'bootstrap_receiver_owner', arguments: { user_id: 'attacker' } }, 'new-site-owner'), { DB }, { privateBootstrapBuild: true })).status, 400);
+  const env = { DB };
+  const listed = async user => {
+    const res = await (await handleMcp(rpc('tools/list', {}, user), env, setup)).json();
+    return res.result.tools.some(t => t.name === 'bootstrap_receiver_owner');
+  };
+  assert.equal(await listed(undefined), false);
+  assert.equal(await listed('owner'), true);
+  assert.equal((await privateBootstrap(undefined, env)).status, 401);
+  for (const args of [{}, { nonce: 1 }, { nonce: bootstrapNonce, user_id: 'other' }]) {
+    assert.equal((await handleMcp(bootstrap('owner', args), env, setup)).status, 400);
+  }
+  assert.equal((await handleMcp(bootstrap('owner', { nonce: 'ff'.repeat(32) }), env, setup)).status, 403);
+  assert.equal((await handleMcp(bootstrap('owner'), env, { bootstrapSha256: '' })).status, 403);
   assert.equal(sql.prepare('SELECT count(*) n FROM receiver_owner').get().n, 0);
-});
-test('owner pins once and rejects a different authenticated identity', async () => {
-  const { DB, sql } = database();
-  assert.equal((await privateBootstrap('new-site-owner', { DB })).status, 200);
-  assert.equal((await privateBootstrap('other-owner', { DB })).status, 403);
-  assert.equal((await privateBootstrap('new-site-owner', { DB })).status, 200);
+  const candidates = ['owner', 'other'];
+  const claims = await Promise.all(candidates.map(user => privateBootstrap(user, env)));
+  assert.deepEqual(claims.map(r => r.status).sort(), [200, 403]);
+  const winner = candidates[claims.findIndex(r => r.status === 200)];
   const owner = sql.prepare('SELECT * FROM receiver_owner').get();
-  assert.equal(owner.user_id, 'new-site-owner'); assert.equal(owner.bootstrap_sealed, 1);
+  assert.equal(owner.user_id, winner);
+  assert.equal(owner.bootstrap_sealed, 1);
+  assert.equal(await listed(winner), false);
+  assert.equal((await privateBootstrap(winner, env)).status, 403);
+  assert.equal((await handleMcp(rpc('tools/call', { name: 'receiver_status' }, winner), env)).status, 200);
+  sql.close();
 });
-test('public-build gate rejects bootstrap even before an owner exists', async () => {
+test('any existing Receiver owner row blocks bootstrap even when inconsistent', async () => {
   const { DB, sql } = database();
-  assert.equal((await handleMcp(bootstrap('new-site-owner'), { DB }, { privateBootstrapBuild: false })).status, 403);
-  assert.equal(sql.prepare('SELECT count(*) n FROM receiver_owner').get().n, 0);
-});
-test('sealed integration build disables bootstrap by default and excludes it from discovery', async () => {
-  const { DB, sql } = database();
-  assert.equal((await handleMcp(bootstrap('new-site-owner'), { DB })).status, 403);
-  const listing = await (await handleMcp(rpc('tools/list'), { DB })).json();
+  sql.prepare('INSERT INTO receiver_owner VALUES (2,?,?,0)').run('prior-owner', 1);
+  const listing = await (await handleMcp(rpc('tools/list', {}, 'owner'), { DB }, setup)).json();
   assert.ok(!listing.result.tools.some(t => t.name === 'bootstrap_receiver_owner'));
-  assert.equal(sql.prepare('SELECT count(*) n FROM receiver_owner').get().n, 0);
+  assert.equal((await privateBootstrap('owner', { DB })).status, 403);
+  assert.equal(sql.prepare('SELECT count(*) n FROM receiver_owner').get().n, 1);
+  sql.close();
 });
 test('anonymous and unbound discovery is static; status and event subscriptions need pinned owner', async () => {
   const { DB } = database();
@@ -65,7 +78,7 @@ test('anonymous and unbound discovery is static; status and event subscriptions 
   assert.equal((await handleMcp(rpc('tools/call', { name: 'receiver_status', arguments: {} }), { DB })).status, 401);
   assert.equal((await handleMcp(rpc('tools/call', { name: 'receiver_status', arguments: {} }, 'unbound'), { DB })).status, 403);
 });
-test('private build has a static page and closed external webhook', async () => {
+test('unarmed receiver has a static page and closed external webhook', async () => {
   const { env } = await ownerEnv();
   assert.equal((await worker.fetch(incoming(update()), env)).status, 503);
   const html = await (await worker.fetch(new Request('https://receiver.test/'), env)).text();

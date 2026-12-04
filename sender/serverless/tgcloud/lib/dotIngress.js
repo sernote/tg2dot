@@ -1,3 +1,4 @@
+import { handleOwnerCommand, isOwnerCommand } from './owner-commands.js';
 import {rejectionNotice} from './delivery-notice.js';
 import {continueDelivery} from './delivery-continuation.js';
 /**
@@ -8,8 +9,6 @@ import {continueDelivery} from './delivery-continuation.js';
  */
 import { SCHEMA, INBOX_SCHEMA, INGRESS_CONTROL_SCHEMA } from './schema-init.js';
 export { INBOX_SCHEMA, INGRESS_CONTROL_SCHEMA } from './schema-init.js';
-import { acceptQuestionText, finishQuestionActions } from './ux-questions.js';
-import { createUxStorage } from './ux-schema.js';
 import { readUxConfig, admitRoute, applyTopicService } from './ux-topics.js';
 import { canonicalJson, relayIdentity, relayPayloadSha256 } from './ux-contract.js';
 
@@ -94,8 +93,18 @@ function samePayload(row, value, payload, digest) {
   return row && row.update_id === value.update_id && row.message_id === value.message.message_id && row.message_date === value.message.date && row.payload_json === payload && row.payload_sha256 === digest && ['pending', 'accepted', 'rejected'].includes(row.state);
 }
 
+// Only the successful first writer marks admission. Replays and recovery never
+// replace a later read indication. A failed emoji is cosmetic and non-retriable.
+async function markQueued(api, config, message, row) {
+  if (row.state !== 'pending' || row.relay_attempt_count !== 0) return;
+  try {
+    await api.setMessageReaction({ chat_id: config.chat_id, message_id: message.message_id,
+      reaction: [{ type: 'emoji', emoji: '⚡' }], is_big: false });
+  } catch { /* Queue delivery proceeds even when this chat disallows the reaction. */ }
+}
+
 /** The factory is safe to construct at module evaluation; crypto is read per call. */
-export function createIngressHandler({ db, api, relay, crypto: cryptoOverride, now = Date.now }) {
+export function createIngressHandler({ db, api, relay, drainPending, crypto: cryptoOverride, now = Date.now }) {
   return async function messageHandler(message, ctx) {
     let config, ux;
     try {
@@ -134,13 +143,6 @@ export function createIngressHandler({ db, api, relay, crypto: cryptoOverride, n
       }
       if (ux && !legacyStored) {
         if ((await applyTopicService(message, ux, db)).handled) return { ok: true, handled: true, queued: false, automatic_retry_allowed: false };
-        const answer=await acceptQuestionText(value,{db,config,now});
-        if(answer.matched) {
-          await finishQuestionActions(answer,value,{db,api,config,now});
-          let delivery=null;
-          if(answer.accepted&&typeof relay==='function')try{delivery=await continueDelivery(relay,{contract:'dot-bridge-management-v1',owner_id:config.owner_id,bot_id:config.bot_id},now);}catch{}
-          return {ok:answer.accepted,...answer,queued:answer.accepted,delivery,automatic_retry_allowed:false};
-        }
         if (!supportedMessage(message)) return fail('unsupported_owner_update');
         let topic = await db.get('SELECT * FROM dot_bridge_topics WHERE thread_id=:id', { ':id': message.message_thread_id ?? 0 });
         // Only this fully authenticated Telegram ingress seam can discover an
@@ -154,32 +156,40 @@ export function createIngressHandler({ db, api, relay, crypto: cryptoOverride, n
         }
         const route = admitRoute(message, ux, topic);
         const previous = await db.get('SELECT * FROM dot_bridge_ux_inbox WHERE update_id=:id', { ':id': value.update_id });
+        if (isOwnerCommand(message) && !previous)
+          return await handleOwnerCommand(message, route, { db, api, config, control, drainPending, now });
         // Only new ordinary admissions snapshot the registry name. Never mutate
         // the raw update or refresh/upgrade display on an existing identity.
         const stored = previous ? JSON.parse(previous.payload_json) : null;
         const display = previous ? (Object.prototype.hasOwnProperty.call(stored,'display') ? {display:stored.display} : {})
-          : route.kind==='topic' ? {display:{topic_name:topic.name}} : {};
+          : route.kind==='topic' ? {display:{topic_name:topic.name, ...(topic.topic_brief ? {topic_brief:topic.topic_brief} : {})}} : {};
         const envelope = { v: 2, update: value, issued_at: Math.floor(now()/1000), route, choice: null, ...display };
         const identity = canonicalJson(relayIdentity(envelope)), hash = await relayPayloadSha256(envelope);
         if (!utf8(identity)||!utf8(JSON.stringify(envelope))) return rejectSize();
-        await db.run("INSERT OR IGNORE INTO dot_bridge_ux_inbox(update_id,payload_json,payload_sha256,state,created_at) SELECT :id,:payload,:hash,'pending',:at WHERE EXISTS (SELECT 1 FROM dot_bridge_ux_config WHERE singleton=1 AND owner_id=:owner AND bot_id=:bot AND chat_id=:chat AND enabled=1)", { ':id': value.update_id, ':payload': identity, ':hash': hash, ':at': now(), ':owner': config.owner_id, ':bot': config.bot_id, ':chat': config.chat_id });
+        const inserted = await db.run("INSERT OR IGNORE INTO dot_bridge_ux_inbox(update_id,payload_json,payload_sha256,state,created_at) SELECT :id,:payload,:hash,'pending',:at WHERE EXISTS (SELECT 1 FROM dot_bridge_ux_config WHERE singleton=1 AND owner_id=:owner AND bot_id=:bot AND chat_id=:chat AND enabled=1)", { ':id': value.update_id, ':payload': identity, ':hash': hash, ':at': now(), ':owner': config.owner_id, ':bot': config.bot_id, ':chat': config.chat_id });
         let row = await db.get('SELECT * FROM dot_bridge_ux_inbox WHERE update_id=:id', { ':id': value.update_id });
         if (!row || row.payload_json !== identity || row.payload_sha256 !== hash) return fail('inbox_payload_mismatch');
+        if (Number(inserted.rowsAffected) === 1) await markQueued(api, config, message, row);
         let delivery = null;
         if (row.state === 'pending' && typeof relay === 'function') { try { delivery = await continueDelivery(relay, {contract:'dot-bridge-management-v1',owner_id:config.owner_id,bot_id:config.bot_id},now); } catch { delivery=fail('relay_delivery_unconfirmed'); } }
         row = await db.get('SELECT * FROM dot_bridge_ux_inbox WHERE update_id=:id', { ':id': value.update_id });
         if (!row || row.payload_json !== identity || row.payload_sha256 !== hash) return fail('inbox_storage_uncertain');
-        return {ok:true,queued:row.state==='pending',rejected:row.state==='rejected',replayed:!!previous,delivery,automatic_retry_allowed:false};
+        return {ok:true,queued:row.state==='pending',rejected:row.state==='rejected',replayed:Number(inserted.rowsAffected)!==1,delivery,automatic_retry_allowed:false};
       }
       let stored = await db.get(ITEM_SQL, { ':id': value.update_id });
       let replayed = !!stored;
       if (stored && !samePayload(stored, value, payload, digest)) return fail('inbox_payload_mismatch');
+      if (!stored && isOwnerCommand(message)) {
+        if (message.message_thread_id !== undefined || message.is_topic_message === true) return fail('topic_route_required');
+        return await handleOwnerCommand(message, { kind: 'legacy_general' }, { db, api, config, control, drainPending, now });
+      }
       if (!stored) {
         const result = await db.run("INSERT OR IGNORE INTO dot_bridge_inbox (update_id,message_id,message_date,payload_json,payload_sha256,state,created_at,accepted_at) SELECT :id,:message,:date,:payload,:hash,'pending',:created,NULL WHERE EXISTS (SELECT 1 FROM dot_bridge_config WHERE singleton=1 AND owner_id=:owner AND bot_id=:bot AND chat_id=:chat AND sender_id=:sender AND enabled=1) AND EXISTS (SELECT 1 FROM dot_bridge_ingress_control WHERE singleton=1 AND owner_id=:owner AND bot_id=:bot AND chat_id=:chat AND sender_id=:sender AND accept_after=:cutoff)", { ':id': value.update_id, ':message': message.message_id, ':date': message.date, ':payload': payload, ':hash': digest, ':created': now(), ':owner': config.owner_id, ':bot': config.bot_id, ':chat': config.chat_id, ':sender': config.sender_id, ':cutoff': control.accept_after });
         replayed = Number(result.rowsAffected) !== 1;
         stored = await db.get(ITEM_SQL, { ':id': value.update_id });
         if (!stored) return fail('inbox_storage_uncertain');
         if (!samePayload(stored, value, payload, digest)) return fail('inbox_payload_mismatch');
+        if (!replayed) await markQueued(api, config, message, stored);
       }
       // The only sender is the fixed native relay. A missing or unconfirmed
       // delivery remains pending; the platform's handler retry is not assumed.
@@ -195,7 +205,6 @@ export function createIngressHandler({ db, api, relay, crypto: cryptoOverride, n
       }
       return { ok: true, queued: stored.state === 'pending', rejected: stored.state === 'rejected', replayed, delivery, automatic_retry_allowed: false };
     } catch { return fail('inbox_storage_unavailable'); }
-    finally {if(config)try{if(await readUxConfig(db,config,{includeDisabled:true}))await createUxStorage({db,now}).reconcileAcceptedQuestions(config);}catch{}}
   };
 }
 

@@ -198,18 +198,3 @@ export function chooseWireContent(content, { richSupported = false } = {}) {
   if (!validateContent({ kind: 'plain', text: compiled.plain })) fail('invalid_rich_fallback');
   return { kind: 'plain', text: compiled.plain };
 }
-
-/** Shared idempotent projection runs before hashing, never after reservation. */
-export function projectQuestionContent(content) {
-  if (!validateContent(content)) fail('invalid_rich_content');
-  const guidance = 'Buttons are optional. You can reply to this message in your own words.';
-  const suffix = '\n\n' + guidance;
-  const paragraph = { type: 'paragraph', text: [{ type: 'text', text: guidance }] };
-  const projected = content.kind === 'plain'
-    ? {kind:'plain',text:content.text.endsWith(suffix)?content.text:content.text+suffix}
-    : {kind:'rich',blocks:canonicalJson(content.blocks.at(-1))===canonicalJson(paragraph)?content.blocks:[...content.blocks,paragraph]};
-  if (!validateContent(projected)) fail('rich_fallback_too_long');
-  // Every question has a durable display context, even when rich wire is used.
-  chooseWireContent(projected,{richSupported:false});
-  return projected;
-}

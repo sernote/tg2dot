@@ -58,7 +58,7 @@ const highSurrogate = value => value >= 0xd800 && value <= 0xdbff;
 const lowSurrogate = value => value >= 0xdc00 && value <= 0xdfff;
 const boundary = (value, offset) => !(offset > 0 && highSurrogate(value.charCodeAt(offset - 1)) && lowSurrogate(value.charCodeAt(offset)));
 
-export function messageContextV2(message, { includeTopic = false, topicName, updateId, verifiedUx } = {}) {
+export function messageContextV2(message, { includeTopic = false, topicName, topicBrief, updateId, verifiedUx } = {}) {
   const truncated = new Set();
   const mark = path => truncated.add(path);
   // Caps are UTF-16 units. Stop before a split pair or malformed surrogate;
@@ -175,6 +175,8 @@ export function messageContextV2(message, { includeTopic = false, topicName, upd
     // ONLY the authenticated native display can supply this name. Service names
     // are historical observations, including implicit "New Chat" creations.
     const name = string(topicName, 128, 'topic.name');
+    const brief = string(topicBrief, 320, 'topic.topic_brief');
+    if (brief) result.topic.topic_brief = brief;
     if (name) { result.topic.name = name; result.topic_name_source = 'native_reported'; }
   }
   strings(result, message, [['media_group_id', 128]], '');
