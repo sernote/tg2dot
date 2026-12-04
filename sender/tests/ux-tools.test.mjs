@@ -17,7 +17,7 @@ test('lite public descriptors preserve rich replies but expose no question or vo
  assert.equal(validate({receipt,content}),true);assert.equal(validate({receipt,content,question}),false);
  assert.match(tool('telegram_response_status').description,/message.source|message-source/i);
  const init=(await (await handleMcp(req('initialize'),{})).json()).result;
- assert.match(init.instructions,/Questions.*not exposed/);
+ assert.match(init.instructions,/telegram_request_approval with the exact action hash/);
 });
 test('internal rich contract rejects unknown blocks/inline keys while preserving plain validation',()=>{
  const ajv=new Ajv({strict:false});const validate=ajv.compile(tool('telegram_reply_to_bridge').inputSchema);
