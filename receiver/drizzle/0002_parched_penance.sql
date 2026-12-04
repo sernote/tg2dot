@@ -1,1 +1,0 @@
-ALTER TABLE `telegram_updates` ADD `context_json` text DEFAULT '{}' NOT NULL;

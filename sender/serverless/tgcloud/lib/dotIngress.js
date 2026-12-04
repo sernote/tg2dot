@@ -8,8 +8,6 @@ import {continueDelivery} from './delivery-continuation.js';
  */
 import { SCHEMA, INBOX_SCHEMA, INGRESS_CONTROL_SCHEMA } from './schema-init.js';
 export { INBOX_SCHEMA, INGRESS_CONTROL_SCHEMA } from './schema-init.js';
-import { acceptQuestionText, finishQuestionActions } from './ux-questions.js';
-import { createUxStorage } from './ux-schema.js';
 import { readUxConfig, admitRoute, applyTopicService } from './ux-topics.js';
 import { canonicalJson, relayIdentity, relayPayloadSha256 } from './ux-contract.js';
 
@@ -134,13 +132,6 @@ export function createIngressHandler({ db, api, relay, crypto: cryptoOverride, n
       }
       if (ux && !legacyStored) {
         if ((await applyTopicService(message, ux, db)).handled) return { ok: true, handled: true, queued: false, automatic_retry_allowed: false };
-        const answer=await acceptQuestionText(value,{db,config,now});
-        if(answer.matched) {
-          await finishQuestionActions(answer,value,{db,api,config,now});
-          let delivery=null;
-          if(answer.accepted&&typeof relay==='function')try{delivery=await continueDelivery(relay,{contract:'dot-bridge-management-v1',owner_id:config.owner_id,bot_id:config.bot_id},now);}catch{}
-          return {ok:answer.accepted,...answer,queued:answer.accepted,delivery,automatic_retry_allowed:false};
-        }
         if (!supportedMessage(message)) return fail('unsupported_owner_update');
         let topic = await db.get('SELECT * FROM dot_bridge_topics WHERE thread_id=:id', { ':id': message.message_thread_id ?? 0 });
         // Only this fully authenticated Telegram ingress seam can discover an
@@ -195,7 +186,6 @@ export function createIngressHandler({ db, api, relay, crypto: cryptoOverride, n
       }
       return { ok: true, queued: stored.state === 'pending', rejected: stored.state === 'rejected', replayed, delivery, automatic_retry_allowed: false };
     } catch { return fail('inbox_storage_unavailable'); }
-    finally {if(config)try{if(await readUxConfig(db,config,{includeDisabled:true}))await createUxStorage({db,now}).reconcileAcceptedQuestions(config);}catch{}}
   };
 }
 

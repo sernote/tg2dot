@@ -45,7 +45,7 @@ bytes: порядок, timestamp, permissions и compression заданы явн
 
 ## Source profile
 
-Новая установка: native revision 0 → lineage `telegram-dot-lite-recovery-v1`, revision 1.
+Новая установка: native revision 0 → lineage `telegram-dot-fresh-v2`, revision 1.
 Native installation map: 22 модуля; полный reviewed pool: 27.
 Unconfigured pool SHA-256:
 `ef315553161c6c430b366e5ae288187b9e11cf315f92351836079e81bc00db49`.

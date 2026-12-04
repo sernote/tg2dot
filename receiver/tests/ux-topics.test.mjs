@@ -4,7 +4,7 @@ import { createHmac } from 'node:crypto';
 import { acceptServerlessUpdate } from '../worker/index.js';
 import { eventLifecycle, armReceiver, readBridgeMessage, deliverTextUpdate } from '../worker/lib/callback.mjs';
 import { messageContext } from '../worker/lib/message-context.mjs';
-import { canonicalJson, relayPayloadSha256 } from '../worker/lib/ux-contract.mjs';
+import { canonicalJson, relayPayloadSha256 } from '../../shared/ux-contract.mjs';
 import { database } from './helpers/database.mjs';
 const secret = 'fixture_only_ux_webhook_secret_abcdefghijklmnopqrstuvwxyz', key = createHmac('sha256', secret).update('dot-serverless-relay-key-v1').digest(), T = 1792926000;
 const update = { update_id: 501, message: { message_id: 701, date: T, from: { id: 100000001, is_bot: false }, chat: { id: 100000001, type: 'private' }, text: 'Hello', message_thread_id: 7, is_topic_message: true } };
@@ -14,11 +14,11 @@ async function fixture(t) { const f = database(); t.after(() => f.sql.close()); 
     return Response.json({ challenge: b.challenge }); calls.push(b); return new Response(null, { status: 204 }); } }; const context = { ...events, db: f.DB, userId: 'owner', webhookSecret: secret }; assert.ok((await eventLifecycle('events/subscribe', { name: 'telegram.message', arguments: {}, delivery: { mode: 'webhook', url: 'https://callback.example.com/ux', secret: 'whsec_' + Buffer.alloc(32, 7).toString('base64') } }, context)).value); await armReceiver({ activate_approved: true }, context); return { ...f, calls, context, events, env: { DB: f.DB, TELEGRAM_WEBHOOK_SECRET: secret }, tick: ms => { now += ms; } }; }
 test('v2 topic reaches durable admission and receipt; ACK loss delayed retry retains first received_at and one event', async (t) => { const f = await fixture(t); const first = await acceptServerlessUpdate(request(envelope), f.env, f.events); assert.equal(first.status, 200); const ack = await first.json(); assert.equal(ack.v, 2); const row = f.sql.prepare('SELECT * FROM telegram_updates').get(); f.tick(301000); const second = await acceptServerlessUpdate(request({ ...envelope, issued_at: T + 301 }), f.env, f.events); assert.deepEqual(await second.json(), ack); assert.equal(f.calls.length, 1); const read = await readBridgeMessage({ event_id: row.event_id }, f.context); assert.deepEqual(read.route, envelope.route); assert.deepEqual(read.source, { kind: 'message' }); const [e, s] = read.receipt.split('.'); assert.equal(s, createHmac('sha256', secret).update('telegram-bridge-receipt-v2.' + e).digest('base64url')); assert.equal(JSON.parse(Buffer.from(e, 'base64url')).received_at, T); });
 test('signed mismatching route assertion fails before delivery', async (t) => { const f = await fixture(t); const bad = structuredClone(envelope); bad.route.thread_id = 8; assert.notEqual((await acceptServerlessUpdate(request(bad), f.env, f.events)).status, 200); assert.equal(f.calls.length, 0); });
-test('valid unsupported choice remains retryable without a destructive ACK, invented owner message or callback delivery', async (t) => {
+test('retired callback envelope is rejected without an acknowledgment or a message event', async (t) => {
   const f = await fixture(t), choice = { question_id: 'q1', question_message_id: 801, question_message_date: T, question_plain: 'Choose', answer_kind: 'button', option_id: 'yes', option_label: 'Yes', text: null };
   const e = { v: 2, update: { update_id: 502, callback_query: { id: 'callback1', from: { id: 100000001, is_bot: false }, data: 'q_'+'a'.repeat(48), message: { message_id: 801, date: T, chat: { id: 100000001, type: 'private' }, from: { id: 100000002, is_bot: true }, message_thread_id: 7, text: 'Choose' } } }, issued_at: T, route: envelope.route, choice };
   const response = await acceptServerlessUpdate(request(e), f.env, f.events);
-  assert.equal(response.status, 503);
+  assert.equal(response.status, 400);
   assert.equal(response.headers.get('X-Dot-Relay-Ack'), null);
   assert.equal(f.calls.length, 0);
   assert.equal(f.sql.prepare('SELECT count(*) n FROM telegram_updates').get().n, 0);

@@ -337,10 +337,11 @@ test('public redirect probes have fixed same-origin destinations and ignore all 
 test('the approved relay executes in the Worker and D1 runtime with real source routing', async () => {
   const source = readFileSync(new URL('../worker/index.js', import.meta.url), 'utf8');
   const modules = [
-    { type: 'ESModule', path: '/entry.js', contents: readFileSync(new URL('../worker/entry.js', import.meta.url), 'utf8') },
-    { type: 'ESModule', path: '/index.js', contents: source },
-    ...['delivery-status','choice-events','callback', 'message-attachments', 'message-context', 'serverless-relay', 'ux-contract'].map(name => ({
-      type: 'ESModule', path: '/lib/' + name + '.mjs', contents: readFileSync(new URL('../worker/lib/' + name + '.mjs', import.meta.url), 'utf8'),
+    { type: 'ESModule', path: '/receiver/worker/entry.js', contents: readFileSync(new URL('../worker/entry.js', import.meta.url), 'utf8') },
+    { type: 'ESModule', path: '/receiver/worker/index.js', contents: source },
+    {type:'ESModule',path:'/shared/ux-contract.mjs',contents:readFileSync(new URL('../../shared/ux-contract.mjs',import.meta.url),'utf8')},
+    ...['delivery-status','callback', 'message-attachments', 'message-context', 'serverless-relay'].map(name => ({
+      type: 'ESModule', path: '/receiver/worker/lib/' + name + '.mjs', contents: readFileSync(new URL('../worker/lib/' + name + '.mjs', import.meta.url), 'utf8'),
     })),
   ];
   const deliveries = [];

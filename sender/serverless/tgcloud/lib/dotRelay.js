@@ -4,7 +4,6 @@ import { RELAY_SCHEMA } from './schema-init.js';
 export { RELAY_SCHEMA } from './schema-init.js';
 /** Fixed owner-bound native delivery. No caller-selected URL, recipient or SQL. */
 import { createIngressManagement } from './dotIngress.js';
-import { createUxStorage } from './ux-schema.js';
 import { readUxConfig } from './ux-topics.js';
 import { canonicalJson, validateRelayV2, relayIdentity, relayPayloadSha256 } from './ux-contract.js';
 
@@ -133,7 +132,7 @@ export function createRelay({ db, api, fetch: fetcher, crypto: cryptoOverride, n
         for(const row of rejectedRows){
           if(notices>=3)break;
           try{
-            const identity=JSON.parse(row.payload_json);if(v===2&&identity.choice!==null){await db.run('UPDATE dot_bridge_delivery SET notice_checked=1 WHERE relay_version=:v AND update_id=:id AND payload_sha256=:hash',{':v':v,':id':row.update_id,':hash':row.payload_sha256});continue;}
+            const identity=JSON.parse(row.payload_json);
             const digest=v===2?await relayPayloadSha256({...identity,issued_at:Math.floor(now()/1000)}):digestHex(await crypto.subtle.digest('SHA-256',bytes(row.payload_json,65280)));
             if(!equalHex(digest,row.payload_sha256))continue;
             await rejectionNotice(v===2?identity.update:identity,row.rejection_reason,{db,api,config,crypto,now});
@@ -141,7 +140,6 @@ export function createRelay({ db, api, fetch: fetcher, crypto: cryptoOverride, n
           }catch{/* Durable rejected evidence remains available; never guess a route. */}
         }
       }
-      if(ux)await createUxStorage({db,now}).reconcileAcceptedQuestions(config);
       const result={ok:true,attempted_count:0,accepted_count:0,rejected_count:0,failed_count:0,blocked_count:0,automatic_retry_allowed:false};
       const queues=[[1,'dot_bridge_inbox'],...(ux?[[2,'dot_bridge_ux_inbox']]:[])];
       const unknown=queues.map(([v,table])=>`NOT EXISTS (SELECT 1 FROM ${table} q WHERE q.state='pending' AND NOT EXISTS (SELECT 1 FROM dot_bridge_delivery d WHERE d.relay_version=${v} AND d.update_id=q.update_id))`).join(' AND ');
@@ -240,7 +238,7 @@ export function createRelay({ db, api, fetch: fetcher, crypto: cryptoOverride, n
           const settled=await db.run("UPDATE "+table+(accepted?" SET state='accepted',accepted_at=:at":" SET state='rejected',rejected_at=:at,rejection_reason=:reason")+" WHERE update_id=:id AND payload_sha256=:hash AND payload_json=:payload AND state='pending' AND EXISTS (SELECT 1 FROM dot_bridge_delivery WHERE "+CLAIM_FENCE+")",params);
           if(Number(settled.rowsAffected)!==1)throw Error('relay_settlement_uncertain');
           await finishClaim(db,claim,accepted?'accepted':'rejected',accepted?'accepted':value.reason,now());
-          if(accepted)result.accepted_count++;else {result.rejected_count++;const identity=JSON.parse(item.payload_json);if(item.v===1||identity.choice===null)await rejectionNotice(item.v===2?identity.update:identity,value.reason,{db,api,config,crypto,now});}
+          if(accepted)result.accepted_count++;else {result.rejected_count++;const identity=JSON.parse(item.payload_json);await rejectionNotice(item.v===2?identity.update:identity,value.reason,{db,api,config,crypto,now});}
         }catch{
           result.failed_count++;
           try{await finishClaim(db,claim,'reconcile',claim.attempts>=24?'attempt_limit':'outcome_unconfirmed',now(),deliveryBackoff(claim.attempts));}catch{}

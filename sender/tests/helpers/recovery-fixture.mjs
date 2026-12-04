@@ -88,12 +88,12 @@ export async function recoveryFixture(t,{revision=1,loseFirstAck=false,holdFirst
  // Fixture setup only. All queue changes after setup use actual ingress/relay.
  nativeSql.prepare('INSERT INTO dot_bridge_relay_config(singleton,owner_id,bot_id,chat_id,sender_id,relay_key_hex,enabled) VALUES(1,?,?,?,?,?,1)').run(owner,binding.bot_id,binding.chat_id,binding.sender_id,relayKey.toString('hex'));
  assert.equal((await initializeUx({db:nativeDb,api},management)).ok,true);
- nativeSql.exec('UPDATE dot_bridge_ux_config SET enabled=1,question_admission_enabled=0');
+ nativeSql.exec('UPDATE dot_bridge_ux_config SET enabled=1');
  sender.sql.prepare('INSERT INTO probe_owner VALUES(1,?)').run(owner);
  sender.sql.prepare('INSERT INTO telegram_binding VALUES(1,?,?,?,?,?,?,?,?)').run(owner,binding.bot_id,binding.chat_id,binding.sender_id,1,1,'fixture',1);
  sender.sql.prepare('INSERT INTO telegram_serverless_verification VALUES(1,?,?,?,\'verified\',NULL,\'now\')').run(owner,hash(managementToken),binding.bot_id);
  sender.sql.prepare("INSERT INTO telegram_serverless_native_migration VALUES(1,?,'active',?,1,NULL,'now')").run(owner,sourceHash(bundles.nativeSources));
- sender.sql.prepare('INSERT INTO telegram_ux_feature_state(singleton,user_id,enabled,question_admission_enabled) VALUES(1,?,1,0)').run(owner);
+ sender.sql.prepare('INSERT INTO telegram_ux_feature_state(singleton,user_id,enabled) VALUES(1,?,1)').run(owner);
  const env={DB:sender.DB,TELEGRAM_RECOVERY_ENABLED:'true',TELEGRAM_RECOVERY_HMAC_KEY:wakeKey,TGCLOUD_MANAGEMENT_TOKEN:managementToken,TELEGRAM_WEBHOOK_SECRET:webhookSecret};
  const managementFetch=async(url,request)=>{
   const body=request.body?JSON.parse(request.body):null;managementCalls.push({url,body});

@@ -164,7 +164,7 @@ test('rename never reopens a topic closed after its initial metadata read', asyn
 });
 test('disabled partial UX initialization leaves ordinary v1 intake and runtime unchanged', async (t) => {
   const f = await fixture(t, { enabled: false });
-  for (const name of ['dot_bridge_topics', 'dot_bridge_questions', 'dot_bridge_question_options', 'dot_bridge_ux_inbox'])
+  for (const name of ['dot_bridge_topics', 'dot_bridge_ux_inbox'])
     f.sql.exec('DROP TABLE ' + name);
   const u = update();
   delete u.message.message_thread_id;

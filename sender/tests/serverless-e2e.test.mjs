@@ -165,7 +165,7 @@ test('direct MCP begin validates signed source and admitted topic before effects
  for(const scenario of ['valid','closed','wrong_topic','wrong_owner','choice']){
   const f=fixture(t);await f.call('telegram_reply_to_bridge',{receipt:f.receipt(911),text:'Synthetic bootstrap'});
   for(const item of UX_SCHEMA)f.native.exec(item.sql);
-  f.native.exec("INSERT INTO dot_bridge_ux_config VALUES(1,'owner',9001,101,101,1,NULL,0)");
+  f.native.exec("INSERT INTO dot_bridge_ux_config VALUES(1,'owner',9001,101,101,1,NULL)");
   const at=Math.floor(Date.now()/1000),text='Synthetic topic input';
   f.native.prepare('INSERT INTO dot_bridge_topics(thread_id,topic_key,owner_id,bot_id,chat_id,name,state,created_at,updated_at,lifecycle_message_id,name_updated_at,name_message_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(7,'telegram_topic_7','owner',9001,101,'Synthetic',scenario==='closed'?'closed':'open',at*1000,at*1000,1,at*1000,1);
   const route={kind:'topic',thread_id:7};

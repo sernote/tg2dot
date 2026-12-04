@@ -91,17 +91,7 @@ export const validateContent = safe(value => {
   return blocks(value.blocks, 1);
 });
 
-export const validateQuestion = safe(value => exact(value, ['question_key', 'options', 'expires_in_seconds']) && key(value.question_key) &&
-  positive(value.expires_in_seconds) && value.expires_in_seconds <= 86400 && nonempty(value.options) && value.options.length <= 8 &&
-  value.options.every(option => exact(option, ['option_id', 'label']) && key(option.option_id) && boundedText(option.label, 80)) &&
-  new Set(value.options.map(option => option.option_id)).size === value.options.length);
-
-const choiceKeys = ['question_id', 'question_message_id', 'question_message_date', 'question_plain', 'answer_kind', 'option_id', 'option_label', 'text'];
-const validChoice = value => exact(value, choiceKeys) && key(value.question_id) && positive(value.question_message_id) && positive(value.question_message_date) && boundedText(value.question_plain, 16000) && (
-  (value.answer_kind === 'button' && key(value.option_id) && boundedText(value.option_label, 80) && value.text === null) ||
-  (value.answer_kind === 'text' && value.option_id === null && value.option_label === null && typeof value.text === 'string' && value.text.length <= 4096 && boundedText(value.text, 4096)));
-const validSource = value => (exact(value, ['kind']) && value.kind === 'message') ||
-  (exact(value, ['kind', 'question_id', 'answer_kind']) && value.kind === 'choice' && key(value.question_id) && ['button', 'text'].includes(value.answer_kind));
+const validSource = value => exact(value, ['kind']) && value.kind === 'message';
 const receiptKeys = ['v', 'bot_id', 'chat_id', 'sender_id', 'message_id', 'update_id', 'message_date', 'received_at', 'text_sha256', 'route', 'source'];
 export const validateReceiptV2 = safe(value => exact(value, receiptKeys) && value.v === 2 &&
   receiptKeys.slice(1, 8).every(name => positive(value[name])) && typeof value.text_sha256 === 'string' && /^[a-f0-9]{64}$/.test(value.text_sha256) && validateRoute(value.route) && validSource(value.source));
@@ -110,20 +100,12 @@ export const validateReceiptV2 = safe(value => exact(value, receiptKeys) && valu
 // Match native Telegram name storage: 1–128 UTF-16 units, no lone surrogates.
 export const validateTopicName = safe(value => typeof value==='string' && value.length>=1 && value.length<=128 && scalars(value)>0);
 export const validateRelayV2 = safe(value => {
-  if (!exact(value, own(value??{},'display') ? ['v','update','issued_at','route','choice','display'] : ['v', 'update', 'issued_at', 'route', 'choice']) || value.v !== 2 || !positive(value.issued_at) || !validateRoute(value.route) || !(value.choice === null || validChoice(value.choice)) || !record(value.update) || !Number.isSafeInteger(value.update.update_id) || value.update.update_id < 0) return false;
-  const { update, route, choice } = value;
+  if (!exact(value, own(value??{},'display') ? ['v','update','issued_at','route','choice','display'] : ['v', 'update', 'issued_at', 'route', 'choice']) || value.v !== 2 || !positive(value.issued_at) || !validateRoute(value.route) || value.choice !== null || !record(value.update) || !Number.isSafeInteger(value.update.update_id) || value.update.update_id < 0) return false;
+  const { update, route } = value;
   if (own(value,'display') && (route.kind!=='topic' || !exact(value.display,['topic_name']) || !validateTopicName(value.display.topic_name))) return false;
   const routeMatches = message => route.kind === 'topic' ? message.message_thread_id === route.thread_id : !own(message, 'message_thread_id') && message.is_topic_message !== true;
   const messageShape = message => record(message) && positive(message.message_id) && positive(message.date) && record(message.from) && positive(message.from.id) && record(message.chat) && positive(message.chat.id) && message.chat.type === 'private' && routeMatches(message);
-  const confirmedTarget = message => messageShape(message) && message.message_id === choice.question_message_id && message.date === choice.question_message_date;
-  if (choice?.answer_kind === 'button') {
-    if (!exact(update, ['update_id', 'callback_query'])) return false;
-    const callback = update.callback_query;
-    if (!record(callback) || own(callback, 'inline_message_id') || typeof callback.id !== 'string' || scalars(callback.id) < 1 || typeof callback.data !== 'string' || scalars(callback.data) < 1 || !record(callback.from) || !positive(callback.from.id) || !confirmedTarget(callback.message)) return false;
-  } else {
-    if (!exact(update, ['update_id', 'message']) || !messageShape(update.message)) return false;
-    if (choice !== null && (update.message.text !== choice.text || !own(update.message, 'reply_to_message') || !confirmedTarget(update.message.reply_to_message))) return false;
-  }
+  if (!exact(update, ['update_id', 'message']) || !messageShape(update.message)) return false;
   canonicalJson(update); // Raw Telegram JSON stays intact, not projected.
   return true;
 });
@@ -173,28 +155,13 @@ async function digest(domain, json) {
 export async function compilePayload(payload) {
   let canonical_json;
   try {
-    if (!exact(payload, ['v', 'operation', 'request_key', 'route', 'reply_message_id', 'content', 'question']) || payload.v !== 2 || !['reply', 'complete', 'notify'].includes(payload.operation) || !validateRoute(payload.route) || !validateContent(payload.content) || !(payload.question === null || validateQuestion(payload.question)) ||
+    if (!exact(payload, ['v', 'operation', 'request_key', 'route', 'reply_message_id', 'content', 'question']) || payload.v !== 2 || !['reply', 'complete', 'notify'].includes(payload.operation) || !validateRoute(payload.route) || !validateContent(payload.content) || payload.question !== null ||
       (payload.operation === 'notify' ? !key(payload.request_key) || payload.reply_message_id !== null : !eventKey(payload.request_key) || !positive(payload.reply_message_id))) fail('invalid_ux_payload');
     canonical_json = canonicalJson(payload);
   } catch { fail('invalid_ux_payload'); }
   return { canonical_json, payload_sha256: await digest('dot-ux-payload-v2.', canonical_json) };
 }
 
-export function choiceDigestProjection(value, binding) {
-  try {
-    if (!record(value)) fail('invalid_choice_projection');
-    const { update, route, choice } = value;
-    if (!record(binding) || !positive(binding.bot_id) || !positive(binding.chat_id) || !validateRoute(route) || !validChoice(choice) || !record(update) || !Number.isSafeInteger(update.update_id) || update.update_id < 0) fail('invalid_choice_projection');
-    const sender = choice.answer_kind === 'button' ? update.callback_query?.from?.id : update.message?.from?.id;
-    if (!positive(sender)) fail('invalid_choice_projection');
-    return { v: 2, bot_id: binding.bot_id, chat_id: binding.chat_id, sender_id: sender, update_id: update.update_id, route, choice };
-  } catch { fail('invalid_choice_projection'); }
-}
-export async function choiceTextSha256(value, binding) {
-  let json;
-  try { json=canonicalJson(choiceDigestProjection(value,binding)); } catch { fail('invalid_choice_projection'); }
-  return digest('telegram-choice-answer-v2.', json);
-}
 export function relayIdentity(envelope) {
   if (!validateRelayV2(envelope)) fail('invalid_relay_v2');
   const { v, update, route, choice } = envelope;

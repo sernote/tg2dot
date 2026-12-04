@@ -20,4 +20,3 @@ export const uxSchemaDefs={
  ]},
 };
 export const contentSchema={description:'Exact Content AST, not HTML/parse_mode or caller fallback. Rich: at most 16000 Unicode scalars of aggregate text, 100 aggregate nodes (including list items/table rows), depth 6, tables rectangular with 8 columns/30 rows. Compiler owns fallback; fallback must fit 4000 UTF-16 units before send.',oneOf:[object({kind:{const:'plain'},text:{type:'string',minLength:1,maxLength:4000}}),object({kind:{const:'rich'},blocks:blocks()})]};
-export const questionSchema=object({question_key:{type:'string',pattern:'^[A-Za-z0-9_-]{1,80}$',description:'Immutable request-bound opaque key.'},options:array(object({option_id:{type:'string',pattern:'^[A-Za-z0-9_-]{1,80}$'},label:{type:'string',minLength:1,maxLength:80}}),1,8),expires_in_seconds:{type:'integer',minimum:1,maximum:86400,description:'Normally 86400 unless a shorter expiry is requested. One selection; unique option IDs, duplicate labels allowed.'}});

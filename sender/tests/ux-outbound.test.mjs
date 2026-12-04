@@ -51,7 +51,7 @@ function fixture(t, {
   t.after(() => f.sql.close());
   f.sql.prepare('INSERT INTO probe_owner VALUES(1,?)').run('owner-a');
   f.sql.prepare('INSERT INTO telegram_binding VALUES(1,?,?,?,?,?,?,?,?)').run('owner-a', 90001, 10001, 10001, 1, 1, 'fixed', 1);
-  f.sql.exec("INSERT INTO telegram_serverless_route_state VALUES(1,'owner-a','active'); INSERT INTO telegram_ux_feature_state(singleton,user_id,enabled,question_admission_enabled) VALUES(1,'owner-a',1,1)");
+  f.sql.exec("INSERT INTO telegram_serverless_route_state VALUES(1,'owner-a','active'); INSERT INTO telegram_ux_feature_state(singleton,user_id,enabled) VALUES(1,'owner-a',1)");
   const calls = [];
   const call = (args = {
     content
@@ -191,19 +191,6 @@ test('disabled content and question reject before transport reservation or netwo
   assert.equal((await f.call()).result.code, 'ux_not_active');
   assert.equal(f.calls.length, 0);
   assert.equal(f.sql.prepare('SELECT count(*) n FROM telegram_serverless_transport').get().n, 0);
-  const g = fixture(t);g.sql.exec('UPDATE telegram_ux_feature_state SET enabled=0');
-  assert.equal((await g.call({
-    content,
-    question: {
-      question_key: 'q',
-      options: [{
-        option_id: 'yes',
-        label: 'Yes'
-      }],
-      expires_in_seconds: 30
-    }
-  })).result.code, 'ux_not_active');
-  assert.equal(g.sql.prepare('SELECT count(*) n FROM telegram_serverless_transport').get().n, 0);
 });
 test('completion lost response reconciles original resolved target without resending or losing payload identity', async t => {
   const native = await nativeFixture(t),
@@ -241,23 +228,6 @@ test('completion lost response reconciles original resolved target without resen
   assert.equal((await call()).result.status, 'sent');
   assert.equal((await call()).result.replayed, true);
   assert.equal(native.calls.filter(c => c.method === 'editMessageText').length, 1);
-});
-test('populated 0014 migration preserves existing transport and leaves old metadata target unknown', async t => {
-  const {
-      DatabaseSync
-    } = await import('node:sqlite'),
-    {
-      readFileSync,
-      readdirSync
-    } = await import('node:fs');
-  const sql = new DatabaseSync(':memory:');
-  t.after(() => sql.close());
-  for (const file of readdirSync(new URL('../drizzle/', import.meta.url)).filter(n => n.endsWith('.sql') && !n.startsWith('0014')).sort()) sql.exec(readFileSync(new URL('../drizzle/' + file, import.meta.url), 'utf8'));
-  sql.exec("INSERT INTO telegram_serverless_transport VALUES('old','old','owner-a','event','reply','hash','ambiguous',NULL,'then','then'); INSERT INTO telegram_ux_attempt_metadata VALUES('old','owner-a',2,'hash','{}','plain',NULL)");
-  const before = JSON.stringify(sql.prepare('SELECT * FROM telegram_serverless_transport').all());
-  sql.exec(readFileSync(new URL('../drizzle/0014_ux_attempt_target.sql', import.meta.url), 'utf8'));
-  assert.equal(JSON.stringify(sql.prepare('SELECT * FROM telegram_serverless_transport').all()), before);
-  assert.equal(sql.prepare('SELECT reply_message_id FROM telegram_ux_attempt_metadata').get().reply_message_id, null);
 });
 test('opaque changed topic key conflicts on local replay without routing authority or new request', async t => {
   const native = await nativeFixture(t),
@@ -301,7 +271,7 @@ test('internal resolution never appears as a public bridge or notification tool'
 });
 test('incomplete local metadata is never repaired from a new caller route or target', async t => {
   const f = fixture(t);
-  f.sql.prepare('INSERT INTO telegram_ux_attempt_metadata(transport_key,user_id,payload_version,payload_sha256,route_json,content_kind,question_id) VALUES(?,?,2,?,?,?,NULL)').run('event:90001:501/reply', 'owner-a', 'a'.repeat(64), JSON.stringify(proof.route), 'rich');
+  f.sql.prepare('INSERT INTO telegram_ux_attempt_metadata(transport_key,user_id,payload_version,payload_sha256,route_json,content_kind) VALUES(?,?,2,?,?,?)').run('event:90001:501/reply', 'owner-a', 'a'.repeat(64), JSON.stringify(proof.route), 'rich');
   assert.equal((await f.call()).result.ok, false);
   assert.equal(f.calls.length, 0);
   assert.equal(f.sql.prepare('SELECT count(*) n FROM telegram_serverless_transport').get().n, 0);
@@ -332,13 +302,6 @@ test('mismatched native resolver content is independently rejected before local 
   assert.equal(f.sql.prepare('SELECT count(*) n FROM telegram_serverless_transport').get().n, 0);
 });
 
-test('real Sender adapter and native question share the exact projected payload hash, stored tokens and one send',async t=>{
- const native=await nativeFixture(t);const send=native.api.sendMessage;native.api.sendMessage=async p=>({...await send(p),date:T,from:{id:90001,is_bot:true},reply_markup:p.reply_markup});const f=fixture(t,{native});
- const args={content:{kind:'plain',text:'Choose'},question:{question_key:'question_adapter',options:[{option_id:'yes',label:'Yes'}],expires_in_seconds:30}};
- assert.equal((await f.call(args)).result.status,'sent');assert.equal((await f.call(args)).result.replayed,true);
- const local=f.sql.prepare('SELECT * FROM telegram_ux_attempt_metadata').get(),remote=native.sql.prepare('SELECT * FROM dot_bridge_questions').get();assert.equal(local.payload_sha256,remote.payload_sha256);assert.equal(JSON.parse(remote.payload_json).content.text,remote.question_plain);assert.match(remote.question_plain,/Buttons are optional/);assert.equal(native.sql.prepare('SELECT count(*) n FROM dot_bridge_question_options').get().n,1);assert.equal(native.calls.filter(c=>c.method==='sendMessage').length,1);assert.deepEqual(f.calls.map(c=>c.args.operation),['resolve_ux_payload','reply']);
-});
-
 for(const enabled of [0,1])test(`public notification through native adapter cannot bypass cutoff enabled=${enabled}`,async t=>{
  const {runNotificationTool}=await import('../lib/telegram-notifications.mjs');const native=await nativeFixture(t),f=fixture(t,{native});
  native.sql.prepare('UPDATE dot_bridge_ux_config SET enabled=?').run(enabled);
@@ -349,16 +312,4 @@ for(const enabled of [0,1])test(`public notification through native adapter cann
  assert.equal((await call('fresh')).code,'topic_route_required');assert.equal(native.calls.length,0);assert.equal(native.sql.prepare('SELECT count(*) n FROM dot_bridge_attempts').get().n,0);assert.equal(f.sql.prepare('SELECT count(*) n FROM telegram_owner_outbox').get().n,0);
  native.sql.prepare('INSERT INTO dot_bridge_attempts(attempt_key,kind,owner_id,text_hash,state,attempted_at,telegram_message_id) VALUES(?,?,?,?,?,?,?)').run('notify:old','notify','owner-a',createHash('sha256').update('Legacy').digest('hex'),'sent',T,900);
  assert.equal((await call('old')).status,'sent');assert.equal((await call('old')).replayed,true);assert.equal(native.calls.length,0);assert.deepEqual(transport,['notify','notify']);
-});
-test('Sender question gate rejects new question before native source loading while rich content stays available',async t=>{
- const f=fixture(t);assert.ok(f.sql.prepare("PRAGMA table_info('telegram_ux_feature_state')").all().some(r=>r.name==='question_admission_enabled'),'Sender question gate must exist');f.sql.exec('UPDATE telegram_ux_feature_state SET question_admission_enabled=0');let loads=0;
- const result=await f.call({content:{kind:'plain',text:'Choose'},question:{question_key:'blocked',options:[{option_id:'yes',label:'Yes'}],expires_in_seconds:30}},{loadNativeSources:async()=>{loads++;throw Error('must not load');}});assert.equal(result.result.code,'question_admission_disabled');assert.equal(loads,0);assert.equal(f.calls.length,0);assert.equal(f.sql.prepare('SELECT count(*) n FROM telegram_serverless_transport').get().n,0);assert.equal((await f.call()).result.status,'sent');
-});
-test('Sender question confirmation and replay survive gate closure after native send starts',async t=>{
- const native=await nativeFixture(t);const f=fixture(t,{native});const send=native.api.sendMessage;native.api.sendMessage=async p=>{const response=await send(p);f.sql.exec('UPDATE telegram_ux_feature_state SET question_admission_enabled=0');return {...response,from:{id:90001,is_bot:true},reply_markup:p.reply_markup};};
- const args={content:{kind:'plain',text:'Choose'},question:{question_key:'gate_race',options:[{option_id:'yes',label:'Yes'}],expires_in_seconds:30}};assert.equal((await f.call(args)).result.status,'sent');assert.equal((await f.call(args)).result.replayed,true);assert.equal(native.calls.filter(c=>c.method==='sendMessage').length,1);
-});
-test('Sender atomic question transport reservation refuses a closing gate race',async t=>{
- const native=await nativeFixture(t);const f=fixture(t,{native});const db={prepare(q){const prepare=(params=[])=>({bind(...p){return prepare(p);},first:()=>f.DB.prepare(q).bind(...params).first(),all:()=>f.DB.prepare(q).bind(...params).all(),async run(){if(q.startsWith('INSERT OR IGNORE INTO telegram_serverless_transport')&&q.includes("'sending'"))f.sql.exec('UPDATE telegram_ux_feature_state SET question_admission_enabled=0');return f.DB.prepare(q).bind(...params).run();}});return prepare();}};
- const args={content:{kind:'plain',text:'Choose'},question:{question_key:'reservation_race',options:[{option_id:'yes',label:'Yes'}],expires_in_seconds:30}};assert.equal((await f.call(args,{db})).result.ok,false);assert.equal(f.sql.prepare("SELECT count(*) n FROM telegram_serverless_transport WHERE operation='reply'").get().n,0);assert.equal(native.calls.filter(c=>c.method==='sendMessage').length,0);
 });

@@ -26,7 +26,7 @@ def source_files(root):
             continue
         if p.name in LOCAL or p.name.startswith('.env') or p.suffix.lower() in {'.log', '.zip', '.pyc'} or re.search(r'\.(?:db|sqlite|sqlite3)(?:-(?:wal|shm|journal))?$', p.name, re.I):
             raise ValueError(f'Local/runtime file is not distributable: {rel}')
-        if rel.as_posix() != 'SHA256SUMS':
+        if rel.as_posix() not in {'SHA256SUMS', 'sender/lib/serverless-runtime-bundle.mjs', 'sender/serverless/tgcloud/lib/ux-contract.js'}:
             files.append((rel.as_posix(), p.read_bytes()))
     return files
 

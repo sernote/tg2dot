@@ -1,6 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { Buffer } from 'node:buffer';
-import {validateRelayV2,canonicalJson,relayIdentity} from './ux-contract.mjs';
+import {validateRelayV2,canonicalJson,relayIdentity} from '../../../shared/ux-contract.mjs';
 import { normalizeWebhookSecret, validWebhookSecret, validEventId } from './callback.mjs';
 
 const MAX_BODY_BYTES = 65_536;

@@ -1,9 +1,8 @@
 import { statusStorageAvailable, readIndication, retainIndicationHistory, transitionIndication, indicationInterval, indicationLifetime, indicationBudget } from './ux-status.js';
-import { validateReceiptV2, validateContent, validateQuestion, validateRoute, canonicalJson, compilePayload, returnedReplyTargetMatches } from './ux-contract.js';
-import { prepareQuestion, confirmQuestion } from './ux-questions.js';
-import { chooseWireContent, projectReturnedRich, projectQuestionContent } from './ux-rich.js';
+import { validateReceiptV2, validateContent, validateRoute, canonicalJson, compilePayload, returnedReplyTargetMatches } from './ux-contract.js';
+import { chooseWireContent, projectReturnedRich } from './ux-rich.js';
 import { createUxStorage } from './ux-schema.js';
-import { admitProofRoute, readUxConfig, readChoiceAuthority, readTopicActivationAt } from './ux-topics.js';
+import { admitProofRoute, readUxConfig, readTopicActivationAt } from './ux-topics.js';
 /**
  * Management-only, owner-pinned outbound Telegram runtime.
  * Ported from telegram-{bridge,progress,notifications}.mjs. No Node/runtime npm.
@@ -42,7 +41,7 @@ const reject = code => { throw new RuntimeError(code); };
 function validInput(input) {
   if (!only(input, ['operation', 'args']) || Object.keys(input).length !== 2 || !OPERATIONS.has(input.operation) || !record(input.args)) return false;
   const { operation, args } = input;
-  if (operation === 'resolve_ux_payload') return only(args,['operation','content','notification_key','topic_key','question']) && ['reply','complete','notify'].includes(args.operation) && validateContent(args.content) && (!has(args,'question') || validateQuestion(args.question)) && (args.operation==='notify' ? validKey(args.notification_key) && (!has(args,'topic_key') || validKey(args.topic_key)) : !has(args,'notification_key') && !has(args,'topic_key'));
+  if (operation === 'resolve_ux_payload') return only(args,['operation','content','notification_key','topic_key']) && ['reply','complete','notify'].includes(args.operation) && validateContent(args.content) && (args.operation==='notify' ? validKey(args.notification_key) && (!has(args,'topic_key') || validKey(args.topic_key)) : !has(args,'notification_key') && !has(args,'topic_key'));
   if (['reply','complete','notify'].includes(operation) && only(args,['payload','payload_sha256']) && Object.keys(args).length===2) return record(args.payload) && typeof args.payload_sha256==='string' && /^[a-f0-9]{64}$/.test(args.payload_sha256);
   if (operation === 'status') return only(args, ['notification_key']) && (!has(args, 'notification_key') || validKey(args.notification_key));
   if (operation === 'notify') return only(args, ['notification_key', 'text']) && Object.keys(args).length === 2 && validKey(args.notification_key) && fullText(args.text);
@@ -60,7 +59,6 @@ function verifyContext(ctx, config, operation, now) {
   if (operation === 'notify') reject('unexpected_receipt_proof');
   const proof = ctx.receipt_proof;
   if (proof?.v === 2 ? !validateReceiptV2(proof) : !only(proof, PROOF_KEYS) || Object.keys(proof).length !== PROOF_KEYS.length || proof.v !== 1 || PROOF_KEYS.slice(1, 8).some(k => !positive(proof[k])) || typeof proof.text_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(proof.text_sha256)) reject('invalid_bridge_receipt');
-  if (proof.v===2 && proof.source.kind==='choice' && !['reply','complete','status'].includes(operation)) reject('unsupported_receipt_source');
   const seconds = Math.floor(now / 1000);
   if (proof.received_at < seconds - 86400 || proof.received_at > seconds + 60 || proof.message_date > proof.received_at + 60) reject('stale_bridge_receipt');
   if (proof.bot_id !== config.bot_id || proof.chat_id !== config.chat_id || proof.sender_id !== config.sender_id || proof.chat_id !== proof.sender_id) reject('receipt_binding_mismatch');
@@ -140,7 +138,7 @@ export function createRuntime({ db, api, BotApiError, crypto = globalThis.crypto
   const readUxMetadata = key => get('SELECT * FROM dot_bridge_ux_attempts WHERE attempt_key=?', key);
   const knownUxError = error => {
     if (error instanceof RuntimeError) throw error;
-    const allowed = ['question_admission_disabled','ux_not_active', 'unsupported_receipt_source', 'verified_route_required', 'topic_route_required', 'topic_unavailable', 'verified_historical_route_required', 'rich_fallback_too_long', 'invalid_rich_content', 'invalid_rich_capability', 'invalid_ux_payload'];
+    const allowed = ['ux_not_active', 'unsupported_receipt_source', 'verified_route_required', 'topic_route_required', 'topic_unavailable', 'verified_historical_route_required', 'rich_fallback_too_long', 'invalid_rich_content', 'invalid_rich_capability', 'invalid_ux_payload'];
     reject(allowed.includes(error?.message) ? error.message : 'bridge_storage_unavailable');
   };
   async function uxConfig(config) {
@@ -163,14 +161,8 @@ export function createRuntime({ db, api, BotApiError, crypto = globalThis.crypto
   }
   async function resolvePayload(operation, args, config, proof) {
     const ux = await uxConfig(config);
-    if (has(args, 'question') && operation!=='reply') reject('invalid_ux_payload');
-    if (has(args,'question') && ux.question_admission_enabled!==1) reject('question_admission_disabled');
     let route,
       target = null;
-    let choiceRoute=null;
-    if(proof?.v===2&&proof.source.kind==='choice') {
-      try {choiceRoute=await admitProofRoute(proof,config,db,hash);}catch(error){knownUxError(error);}
-    }
     if (operation === 'notify') {
       if (has(args, 'topic_key')) {
         const topic = await get('SELECT * FROM dot_bridge_topics WHERE topic_key=?', args.topic_key);
@@ -191,7 +183,6 @@ export function createRuntime({ db, api, BotApiError, crypto = globalThis.crypto
       target = original.telegram_message_id;
       const metadata = await readUxMetadata(original.attempt_key);
       if (metadata) {
-        if(metadata.question_id!==null)reject('question_edit_not_supported');
         if (metadata.payload_version !== 2 || typeof metadata.payload_sha256 !== 'string') reject('confirmed_reply_required');
         try {
           route = JSON.parse(metadata.route_json);
@@ -206,7 +197,6 @@ export function createRuntime({ db, api, BotApiError, crypto = globalThis.crypto
         }
         if (route.kind !== 'legacy_general') reject('confirmed_reply_required');
       }
-      if(choiceRoute && (canonicalJson(route)!==canonicalJson(choiceRoute)||target===proof.message_id))reject('confirmed_reply_required');
       await checkedTopic(route, config);
     } else {
       try {
@@ -216,16 +206,14 @@ export function createRuntime({ db, api, BotApiError, crypto = globalThis.crypto
       }
       target = proof.message_id;
     }
-    let content;
-    try {content=has(args,'question')?projectQuestionContent(args.content):args.content;}catch(error){knownUxError(error);}
     const payload = {
       v: 2,
       operation,
       request_key: operation === 'notify' ? args.notification_key : config.bot_id + ':' + proof.update_id,
       route,
       reply_message_id: target,
-      content,
-      question: args.question ?? null
+      content: args.content,
+      question: null
     };
     try {
       chooseWireContent(payload.content, {
@@ -250,11 +238,9 @@ export function createRuntime({ db, api, BotApiError, crypto = globalThis.crypto
     const p = args.payload,
       key = kind === 'notify' ? 'notify:' + p.request_key : kind + ':' + config.bot_id + ':' + proof.update_id;
     if (p.operation !== kind || p.request_key !== (kind === 'notify' ? p.request_key : config.bot_id + ':' + proof.update_id) || compiled.payload_sha256 !== args.payload_sha256) reject('invalid_ux_payload');
-    if (p.question !== null && (kind!=='reply'||canonicalJson(projectQuestionContent(p.content))!==canonicalJson(p.content))) reject('invalid_ux_payload');
     const prior = await readAttempt(key),
       metadata = await readUxMetadata(key);
-    const question=p.question===null?null:await get('SELECT * FROM dot_bridge_questions WHERE request_key=?',p.request_key);
-    const metadataMatches=metadata && metadata.payload_version===2 && metadata.payload_sha256===compiled.payload_sha256 && metadata.route_json===canonicalJson(p.route) && metadata.content_kind===p.content.kind && metadata.question_id===(question?.question_id??null) && (p.question===null || question?.payload_json===compiled.canonical_json);
+    const metadataMatches=metadata && metadata.payload_version===2 && metadata.payload_sha256===compiled.payload_sha256 && metadata.route_json===canonicalJson(p.route) && metadata.content_kind===p.content.kind;
     if (prior) {
       if (!metadataMatches || prior.text_hash !== (primaryHash ?? compiled.payload_sha256)) return fail(mismatch(kind));
       return outcome(prior);
@@ -270,7 +256,6 @@ export function createRuntime({ db, api, BotApiError, crypto = globalThis.crypto
     const topicKey = kind === 'notify' && p.route.kind === 'topic' ? await get('SELECT topic_key FROM dot_bridge_topics WHERE thread_id=?', p.route.thread_id) : null;
     const resolved = await resolvePayload(kind, {
       content: p.content,
-      ...(p.question ? {question:p.question} : {}),
       ...(kind === 'notify' ? {
         notification_key: p.request_key,
         ...(topicKey ? {
@@ -292,21 +277,14 @@ export function createRuntime({ db, api, BotApiError, crypto = globalThis.crypto
     await uxConfig(config);
     await current();
     const key = kind === 'notify' ? 'notify:' + p.request_key : kind + ':' + p.request_key;
-    const question=p.question===null?null:await prepareQuestion(p,proof,db,crypto,now);
-    let choiceAuthority;
-    if(proof?.v===2&&proof.source.kind==='choice') {
-      try {choiceAuthority=await readChoiceAuthority(proof,config,db);}catch(error){knownUxError(error);}
-    }
     let reservation;
     try {reservation=await createUxStorage({db,now}).reserveAttempt({
       attempt_key:key,kind,owner_id:config.owner_id,payload_sha256:args.payload_sha256,
-      route:p.route,content_kind:p.content.kind,question_id:question?.question_id??null,
+      route:p.route,content_kind:p.content.kind,
       ...(primaryHash===null?{}:{primary_text_sha256:primaryHash}),
-      ...(choiceAuthority?{choice_authority:choiceAuthority,...(kind==='complete'?{completion_target:p.reply_message_id}:{})}:{})
     });}catch(error){knownUxError(error);}
     if (!reservation.reserved) return fail(mismatch(kind));
     if(kind==='reply'||kind==='complete')await finishIndication(p.request_key,current);
-    let confirmedMessage;
     let result = {
       state: 'ambiguous',
       result_code: 'telegram_response_uncertain',
@@ -316,17 +294,9 @@ export function createRuntime({ db, api, BotApiError, crypto = globalThis.crypto
     };
     try {
       await stillEnabled(config);
-      const admission=await uxConfig(config);
-      if(p.question!==null&&admission.question_admission_enabled!==1)reject('question_admission_disabled');
+      await uxConfig(config);
       await current();
       await checkedTopic(p.route, config);
-      if(choiceAuthority) {
-        await readChoiceAuthority(proof,config,db);
-        if(kind==='complete') {
-          const answer=await readAttempt('reply:'+p.request_key),metadata=await readUxMetadata('reply:'+p.request_key);
-          if(answer?.state!=='sent'||answer.owner_id!==config.owner_id||answer.kind!=='reply'||answer.telegram_message_id!==p.reply_message_id||answer.telegram_message_id===proof.message_id||metadata?.payload_version!==2||metadata.question_id!==null||metadata.route_json!==canonicalJson(p.route))reject('confirmed_reply_required');
-        }
-      }
       const params = {
         chat_id: config.chat_id,
         ...(p.route.kind === 'topic' ? {
@@ -346,11 +316,9 @@ export function createRuntime({ db, api, BotApiError, crypto = globalThis.crypto
             allow_sending_without_reply: false
           }
         } : {}),
-        ...(question?{reply_markup:question.reply_markup}:{}),
         ...(wire.kind === 'plain' ? { link_preview_options: { is_disabled: true } } : {})
       };
       const sent = kind === 'complete' ? await api.editMessageText(params) : wire.kind === 'rich' ? await api.sendRichMessage(params) : await api.sendMessage(params);
-      confirmedMessage=sent;
       let matches = false;
       try {
         matches = wire.kind === 'rich' ? canonicalJson(projectReturnedRich(sent?.rich_message)) === canonicalJson(wire.semantic) : sent?.text === wire.text;
@@ -374,27 +342,6 @@ export function createRuntime({ db, api, BotApiError, crypto = globalThis.crypto
         ...fail(kind === 'complete' ? 'edit_outcome_storage_uncertain' : 'send_outcome_storage_uncertain'),
         status: 'ambiguous'
       };
-    }
-    if(question && result.state==='sent') {
-      try {await confirmQuestion(question.question_id,confirmedMessage,db,now);}
-      catch {
-        const stored=await get('SELECT * FROM dot_bridge_questions WHERE question_id=?',question.question_id);
-        // A committed confirmation may already have advanced through owner
-        // acceptance or expiry before its acknowledgement was lost. Preserve
-        // that monotonic evidence, never reset the question or demote its send.
-        const confirmed=['open','accepted','expired'].includes(stored?.state)
-          && ['owner_id','bot_id','chat_id','sender_id'].every(field=>stored[field]===config[field])
-          && stored.request_key===p.request_key && stored.question_key===p.question.question_key
-          && stored.payload_sha256===args.payload_sha256 && stored.payload_json===canonicalJson(p)
-          && stored.route_json===canonicalJson(p.route)
-          && stored.question_plain===chooseWireContent(p.content,{richSupported:false}).text
-          && stored.question_message_id===confirmedMessage?.message_id
-          && stored.question_message_date===confirmedMessage?.date;
-        if(!confirmed) {
-          result={...result,state:'ambiguous',result_code:'telegram_response_uncertain'};
-          await run('UPDATE dot_bridge_attempts SET state=?,result_code=? WHERE attempt_key=?','ambiguous',result.result_code,key);
-        }
-      }
     }
     return outcome(result, false);
   }

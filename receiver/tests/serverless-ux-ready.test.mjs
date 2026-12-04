@@ -18,7 +18,7 @@ const ready = (...args) => {
   assert.equal(typeof receiver.handleServerlessUxReady, 'function', 'The fixed authenticated UX readiness endpoint must exist');
   return receiver.handleServerlessUxReady(...args);
 };
-async function fixture(t, { registered = true, at = T } = {}) {
+async function fixture(t, { at = T } = {}) {
   const f = database(); t.after(() => f.sql.close());
   f.sql.prepare('INSERT INTO receiver_owner VALUES(1,?,?,1)').run('existing-owner', at - 1);
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'Cloudflare');
@@ -33,9 +33,7 @@ async function fixture(t, { registered = true, at = T } = {}) {
   const ctx = { ...events, db: f.DB, userId: 'existing-owner', webhookSecret: secret };
   const sub = (await eventLifecycle('events/subscribe', { name: 'telegram.message', arguments: {}, delivery }, ctx)).value;
   assert.ok(sub?.id); assert.equal((await armReceiver({ activate_approved: true }, ctx)).ok, true);
-  const register = () => eventLifecycle('events/subscribe', { name: 'telegram.choice', arguments: {}, delivery }, ctx);
-  if (registered) { const registeredChoice = (await register()).value; assert.ok(registeredChoice?.id); assert.notEqual(registeredChoice.id, sub.id); }
-  return { ...f, events, ctx, sub, register, calls, env: { DB: f.DB, TELEGRAM_WEBHOOK_SECRET: secret }, options: { ...events, publicMode: true }, tick: ms => { now += ms; } };
+  return { ...f, events, ctx, sub, calls, env: { DB: f.DB, TELEGRAM_WEBHOOK_SECRET: secret }, options: { ...events, publicMode: true }, tick: ms => { now += ms; } };
 }
 async function assertFailure(response, status) {
   assert.equal(response.status, status);
@@ -43,10 +41,10 @@ async function assertFailure(response, status) {
   assert.equal(response.headers.get('X-Dot-Serverless-Readiness'), null);
   assert.deepEqual(await response.json(), { v: 2, ready: false });
 }
-async function assertCompatible(response, choice = true, challenge = nonce, at = T) {
+async function assertCompatible(response, challenge = nonce, at = T) {
   assert.equal(response.status, 200);
   const raw = await response.text();
-  assert.equal(raw, `{"v":2,"ready":${choice},"bot_id":100000002,"chat_id":100000001,"sender_id":100000001,"accept_after":${at},"relay_enabled":true,"subscription_active":true,"choice_registration_active":${choice},"schema_version":2,"catalog_version":2,"relay_version":2,"receipt_version":2,"nonce":"${challenge}"}`);
+  assert.equal(raw, `{"v":2,"ready":true,"bot_id":100000002,"chat_id":100000001,"sender_id":100000001,"accept_after":${at},"relay_enabled":true,"subscription_active":true,"schema_version":2,"catalog_version":2,"relay_version":2,"receipt_version":2,"nonce":"${challenge}"}`);
   assert.equal(response.headers.get('X-Dot-Serverless-Ux-Readiness'), createHmac('sha256', secret).update('dot-serverless-ux-readiness-v2.' + raw).digest('hex'));
   assert.equal(response.headers.get('X-Dot-Serverless-Readiness'), null);
   assert.equal(response.headers.get('cache-control'), 'no-store');
@@ -54,7 +52,7 @@ async function assertCompatible(response, choice = true, challenge = nonce, at =
   for (const forbidden of [secret, 'existing-owner', delivery.url, delivery.secret, 'agent_wake']) assert.ok(!raw.includes(forbidden));
   return raw;
 }
-const snapshot = f => JSON.stringify(['receiver_owner', 'receiver_control', 'receiver_subscription', 'receiver_choice_subscription', 'receiver_lease', 'telegram_updates', 'telegram_ux_event_metadata', 'telegram_ux_event_registrations'].map(name => f.sql.prepare(`SELECT * FROM ${name}`).all()));
+const snapshot = f => JSON.stringify(['receiver_owner', 'receiver_control', 'receiver_subscription', 'receiver_lease', 'telegram_updates', 'telegram_ux_event_metadata', 'telegram_relay_provenance'].map(name => f.sql.prepare(`SELECT * FROM ${name}`).all()));
 
 test('UX readiness signs the exact fixed v2 contract without changing any receiver state', async t => {
   const f = await fixture(t), before = snapshot(f);
@@ -62,27 +60,8 @@ test('UX readiness signs the exact fixed v2 contract without changing any receiv
   const fresh = 'another_ux_readiness_nonce_0123456789_abcdef';
   const first = await ready(request(), f.env, f.options), second = await ready(request({ nonce: fresh }), f.env, f.options);
   assert.notEqual(first.headers.get('X-Dot-Serverless-Ux-Readiness'), second.headers.get('X-Dot-Serverless-Ux-Readiness'));
-  await assertCompatible(second, true, fresh);
+  await assertCompatible(second, fresh);
   assert.equal(snapshot(f), before); assert.equal(f.calls.length, 0);
-});
-
-test('UX readiness ignores legacy registration bits and requires an active verified independent owner, parent, URL, ID and expiry', async t => {
-  const f = await fixture(t, { registered: false }), original = snapshot(f);
-  await assertCompatible(await ready(request(), f.env, f.options), false);
-  assert.equal(snapshot(f), original);
-  f.sql.prepare("INSERT INTO telegram_ux_event_registrations VALUES(?,'telegram.choice','active',2)").run(f.sub.id);
-  await assertCompatible(await ready(request(), f.env, f.options), false);
-  assert.notEqual((await f.register()).value?.id, f.sub.id);
-  await assertCompatible(await ready(request(), f.env, f.options));
-  const row = { ...f.sql.prepare('SELECT * FROM receiver_choice_subscription').get() };
-  for (const [column,value] of [['state','closed'],['user_id','foreign'],['message_subscription_id','foreign'],['url',delivery.url+'?other=1'],['id','foreign'],['expires_at',1],['verified_at',null],['verified_at',T*1000+1],['secret',null]]) {
-    f.sql.prepare(`UPDATE receiver_choice_subscription SET ${column}=?`).run(value);
-    await assertCompatible(await ready(request(), f.env, f.options), false);
-    f.sql.prepare(`UPDATE receiver_choice_subscription SET ${column}=?`).run(row[column]);
-  }
-  f.tick(86400000);await assertFailure(await ready(request(),f.env,f.options),503);
-  assert.equal(f.sql.prepare('SELECT id FROM receiver_subscription').get().id, f.sub.id);
-  assert.equal(f.calls.length, 0);
 });
 
 test('UX readiness rejects missing, foreign and retired secrets before any storage access', async () => {
@@ -98,7 +77,7 @@ test('UX readiness rejects missing, foreign and retired secrets before any stora
 test('UX readiness accepts only bounded nonce-only JSON, never caller-selected capability, binding, storage or destination', async () => {
   const env = { TELEGRAM_WEBHOOK_SECRET: secret, DB: { prepare() { assert.fail('Invalid nonce-only request must not access storage'); } } };
   for (const args of [{}, [], null, { nonce: 'short' }, { nonce: 'x'.repeat(129) }, { nonce: '!'.repeat(32) },
-    ...['ready', 'choice_registration_active', 'relay_enabled', 'schema_version', 'project', 'source', 'sql', 'destination', 'key', 'bot_id', 'chat_id', 'sender_id', 'accept_after'].map(key => ({ nonce, [key]: true }))]) {
+    ...['ready', 'relay_enabled', 'schema_version', 'project', 'source', 'sql', 'destination', 'key', 'bot_id', 'chat_id', 'sender_id', 'accept_after'].map(key => ({ nonce, [key]: true }))]) {
     await assertFailure(await ready(request(args), env, { publicMode: true }), 400);
   }
   await assertFailure(await ready(request({ nonce: 'x'.repeat(2000) }), env, { publicMode: true }), 413);
@@ -129,17 +108,14 @@ test('UX readiness fails closed on stale or unverified base subscription, foreig
   assert.equal(f.calls.length, 0);
 });
 
-test('UX readiness inspects both additive UX tables and the existing v1 schema, constraints and unique event identity', async t => {
+test('UX readiness inspects message metadata, subscription schema and unique event identity', async t => {
   for (const mutation of [
-    'DROP TABLE telegram_ux_event_metadata', 'DROP TABLE telegram_ux_event_registrations', 'DROP TABLE receiver_choice_subscription',
-    'ALTER TABLE receiver_choice_subscription ADD extra TEXT',
+    'DROP TABLE telegram_ux_event_metadata',
     'ALTER TABLE telegram_ux_event_metadata ADD extra TEXT',
     'ALTER TABLE telegram_updates RENAME COLUMN context_json TO wrong_context',
     'DROP INDEX telegram_update_event_id',
     "DROP INDEX telegram_update_event_id; CREATE INDEX telegram_update_event_id ON telegram_updates(event_id)",
-    "DROP TABLE telegram_ux_event_metadata; CREATE TABLE telegram_ux_event_metadata(update_id TEXT PRIMARY KEY NOT NULL,route_json TEXT NOT NULL,source_json TEXT NOT NULL,choice_json TEXT)",
-    "DROP TABLE telegram_ux_event_registrations; CREATE TABLE telegram_ux_event_registrations(subscription_id TEXT NOT NULL,event_name TEXT NOT NULL,state TEXT DEFAULT 'disabled' NOT NULL,version INTEGER DEFAULT 2 NOT NULL)",
-    "DROP TABLE telegram_ux_event_registrations; CREATE TABLE telegram_ux_event_registrations(subscription_id TEXT NOT NULL,event_name TEXT NOT NULL,state TEXT DEFAULT 'active' NOT NULL,version INTEGER DEFAULT 2 NOT NULL,PRIMARY KEY(subscription_id,event_name))",
+    "DROP TABLE telegram_ux_event_metadata; CREATE TABLE telegram_ux_event_metadata(update_id TEXT PRIMARY KEY NOT NULL,route_json TEXT NOT NULL,source_json TEXT NOT NULL)",
     'ALTER TABLE receiver_lease RENAME COLUMN expires_at TO wrong_expiry',
   ]) {
     const f = await fixture(t); f.sql.exec(mutation);
@@ -148,13 +124,13 @@ test('UX readiness inspects both additive UX tables and the existing v1 schema, 
 });
 
 test('new UX readiness route is fixed and authenticated while v1 readiness and message receipt wires remain unchanged', async t => {
-  const f = await fixture(t, { registered: false }), before = snapshot(f);
+  const f = await fixture(t), before = snapshot(f);
   const v1 = await receiver.handleServerlessReady(request({ nonce }, secret, '/bridge/serverless/ready'), f.env, f.options);
   const raw = await v1.text();
   assert.equal(raw, '{"v":1,"ready":true,"bot_id":100000002,"chat_id":100000001,"sender_id":100000001,"accept_after":1790800001,"relay_enabled":true,"subscription_active":true,"nonce":"fresh_ux_readiness_nonce_0123456789_abcdef"}');
   assert.equal(v1.headers.get('X-Dot-Serverless-Readiness'), createHmac('sha256', secret).update('dot-serverless-readiness-v1.' + raw).digest('hex'));
   assert.equal(v1.headers.get('X-Dot-Serverless-Ux-Readiness'), null);
-  await assertCompatible(await ready(request(), f.env, f.options), false); assert.equal(snapshot(f), before);
+  await assertCompatible(await ready(request(), f.env, f.options)); assert.equal(snapshot(f), before);
   await assertFailure(await receiver.default.fetch(request(undefined, 'foreign'), f.env), 403);
   const update = { update_id: 21, message: { message_id: 22, date: T, from: { id: 100000001, is_bot: false }, chat: { id: 100000001, type: 'private' }, text: 'Legacy receipt fixture' } };
   const body = JSON.stringify({ v: 1, update, issued_at: T }), key = createHmac('sha256', secret).update('dot-serverless-relay-key-v1').digest();
@@ -165,7 +141,7 @@ test('new UX readiness route is fixed and authenticated while v1 readiness and m
   assert.equal(signature, createHmac('sha256', secret).update('telegram-bridge-receipt-v1.' + encoded).digest('base64url'));
 });
 
-test('built Worker and real D1 ignore the legacy registration bit and attest only independent verified choice readiness without outbound calls', async t => {
+test('built Worker attests a sealed, armed receiver with a verified message subscription on real D1', async t => {
   const mf = new Miniflare({ modules: true, scriptPath: new URL('../dist/server/index.js', import.meta.url).pathname, compatibilityDate: '2026-05-15', compatibilityFlags: ['nodejs_compat', 'global_fetch_strictly_public'], bindings: { TELEGRAM_WEBHOOK_SECRET: secret }, d1Databases: ['DB'], cf: false,
     outboundService: async () => assert.fail('Readiness must not call any external destination') });
   t.after(() => mf.dispose());
@@ -177,11 +153,7 @@ test('built Worker and real D1 ignore the legacy registration bit and attest onl
   await db.prepare('INSERT INTO receiver_control VALUES(1,?,?,?)').bind('existing-owner', at, at).run();
   await db.prepare("INSERT INTO receiver_subscription VALUES(1,?,?,?, ?,NULL,NULL,'active',?,?,?,1)").bind('existing-owner', 'sub_existing_runtime', delivery.url, delivery.secret, now, now + 60000, now).run();
   const dispatch = () => mf.dispatchFetch('http://worker.test/bridge/serverless/ux-ready', { method: 'POST', headers: { 'content-type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': secret }, body: JSON.stringify({ nonce }) });
-  await assertCompatible(await dispatch(), false, nonce, at);
-  await db.prepare("INSERT INTO telegram_ux_event_registrations VALUES('sub_existing_runtime','telegram.choice','active',2)").run();
-  await assertCompatible(await dispatch(), false, nonce, at);
-  const { createHash } = await import('node:crypto');
-  const choiceId='sub_'+createHash('sha256').update(JSON.stringify(['existing-owner',delivery.url,'telegram.choice',{}])).digest('hex');
-  await db.prepare("INSERT INTO receiver_choice_subscription(id,user_id,message_subscription_id,url,secret,state,verification_window_started_at,expires_at,verified_at,verification_attempts) VALUES(?,?,?,?,?,'active',?,?,?,1)").bind(choiceId,'existing-owner','sub_existing_runtime',delivery.url,delivery.secret,now,now+60000,now).run();
-  await assertCompatible(await dispatch(), true, nonce, at);
+  await assertCompatible(await dispatch(), nonce, at);
+  await db.prepare("UPDATE receiver_subscription SET state='closed'").run();
+  await assertFailure(await dispatch(), 503);
 });

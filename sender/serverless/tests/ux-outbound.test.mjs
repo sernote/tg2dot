@@ -62,28 +62,10 @@ test('legacy primary sent/rejected/ambiguous is never upgraded to v2', async t =
 });
 test('incomplete v2 metadata remains fenced and cannot adopt an interrupted reservation', async t => {
   const f = await fixture(t);
-  f.sql.prepare('INSERT INTO dot_bridge_ux_attempts VALUES(?,2,?,?,?,NULL)').run('reply:90001:501', 'a'.repeat(64), canonicalJson(route), 'rich');
+  f.sql.prepare('INSERT INTO dot_bridge_ux_attempts VALUES(?,2,?,?,?)').run('reply:90001:501', 'a'.repeat(64), canonicalJson(route), 'rich');
   assert.equal((await f.call()).ok, false);
   assert.equal(mutations(f).length, 0);
   assert.equal(f.sql.prepare('SELECT count(*) n FROM dot_bridge_attempts').get().n, 0);
-});
-test('question sends projected rich prompt and owner-bound keyboard once', async t => {
-  const f = await fixture(t);
-  const send=f.api.sendRichMessage;f.api.sendRichMessage=async p=>({...await send(p),from:{id:90001,is_bot:true},reply_markup:p.reply_markup});
-  const r = await f.call('reply', content(), {
-    question: {
-      question_key: 'q',
-      options: [{
-        option_id: 'yes',
-        label: 'Yes'
-      }],
-      expires_in_seconds: 30
-    }
-  });
-  assert.equal(r.status, 'sent');
-  assert.equal(mutations(f).length, 1);
-  assert.equal(f.sql.prepare('SELECT count(*) n FROM dot_bridge_attempts').get().n, 1);
-  assert.equal(f.sql.prepare('SELECT state FROM dot_bridge_questions').get().state,'open');
 });
 test('internal resolver is exact read-only DB-only and never a public tool', async t => {
   const f = await fixture(t),

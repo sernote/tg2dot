@@ -61,7 +61,7 @@ python3 tools/configure.py config.local.json
 
 1. `telegram_serverless_maintenance`, `operation:"inspect_runtime"`: фиксированный read-only probe проверяет реальный bot identity и SDK, сохраняет проверенную привязку credential/bot. Пока проверка не успешна, native prepare обязан отказать.
 2. `telegram_serverless_native_migration`, `operation:"prepare"` с платформенной карточкой подтверждения: проверяет пустой revision0 проект, создаёт точные base/UX и delivery/rejection sidecar schemas в выключенном состоянии. Не принимает произвольные SQL/sources.
-3. `operation:"deploy"`: **один** expected-revision0 deploy текущего reviewed source map. Результат — новая lineage `telegram-dot-lite-recovery-v1`, revision1. Это текущая логика, не старый production revision1.
+3. `operation:"deploy"`: **один** expected-revision0 deploy текущего reviewed source map. Результат — новая lineage `telegram-dot-fresh-v2`, revision1. Это текущая логика, не старый production revision1.
 4. `operation:"activate"`: проверяет exact source/revision и подписанную v2 readiness, включает rich-only, фиксирует Sender gate и native webhook. Questions остаются OFF. Не выполнять исторические upgrades: их здесь нет.
 5. После каждого шага читать результат. При uncertain не повторять; использовать status/readback и разбирать точный blocker. Pause/resume/drain — отдельные разрешённые операции, не автоматический retry-loop. Они требуют того же свежего reviewed profile, точных owner/bot/chat/sender и rich-only flags; неопределённый intent не сбрасывается.
 

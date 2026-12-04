@@ -1,6 +1,6 @@
 /** Verified topic lifecycle and admission. Names are display-only, never keys. */
 import { assertUxSchema, assertUxConfigSchema } from './ux-schema.js';
-import { canonicalJson, validateRoute, validateRelayV2, relayPayloadSha256, choiceTextSha256, compilePayload, validateTopicName } from './ux-contract.js';
+import { canonicalJson, validateRoute, validateRelayV2, relayPayloadSha256, validateTopicName } from './ux-contract.js';
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const record = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const own = (v, k) => Object.prototype.hasOwnProperty.call(v, k);
@@ -17,7 +17,7 @@ async function readUxConfigBinding(db, binding) {
   // The fixed additive upgrader creates this table before its disabled row.
   // An absent row grants no UX authority and must not interrupt legacy work.
   if (!config) return null;
-  if (!bound(config, binding) || config.sender_id !== binding.sender_id || ![0, 1].includes(config.enabled) || ![0, 1].includes(config.question_admission_enabled) || (config.topic_activation_at !== null && !positive(config.topic_activation_at)))
+  if (!bound(config, binding) || config.sender_id !== binding.sender_id || ![0, 1].includes(config.enabled) || (config.topic_activation_at !== null && !positive(config.topic_activation_at)))
     throw Error('ux_binding_mismatch');
   return config;
 }
@@ -105,7 +105,6 @@ export async function admitProofRoute(proof, binding, db, textHash) {
   if (proof.v === 2) {
     if (config.enabled !== 1)
       throw Error('ux_not_active');
-    if(proof.source.kind==='choice')return (await readChoiceAuthority(proof,binding,db)).route;
     if (!validateRoute(proof.route) || proof.source.kind !== 'message')
       throw Error('unsupported_receipt_source');
     const row = await db.get('SELECT * FROM dot_bridge_ux_inbox WHERE update_id=:id', { ':id': proof.update_id });
@@ -129,34 +128,4 @@ export async function admitProofRoute(proof, binding, db, textHash) {
   if (!ownerMessage(m, binding) || own(m, 'message_thread_id') || m.is_topic_message === true || m.message_id !== proof.message_id || m.date !== proof.message_date || await textHash(m.text ?? m.caption ?? '') !== proof.text_sha256)
     throw Error('verified_historical_route_required');
   return { kind: 'legacy_general' };
-}
-
-/** Choice receipts identify an accepted answer, not an owner-authored question.
- * Resolve its target only from independently confirmed, immutable native rows. */
-export async function readChoiceAuthority(proof,binding,db) {
-  const deny=()=>{throw Error('verified_route_required');};
-  if(proof?.v!==2||proof.source?.kind!=='choice'||!validateRoute(proof.route))deny();
-  const inbox=await db.get('SELECT * FROM dot_bridge_ux_inbox WHERE update_id=:id',{':id':proof.update_id});
-  if(!inbox)deny();
-  const identity=JSON.parse(inbox.payload_json),envelope={...identity,issued_at:proof.received_at};
-  if(!validateRelayV2(envelope)||!identity.choice||inbox.payload_sha256!==await relayPayloadSha256(envelope)||canonicalJson(identity)!==inbox.payload_json)deny();
-  const {update,route,choice}=identity,answer=choice.answer_kind==='button'?update.callback_query:update.message,target=choice.answer_kind==='button'?answer.message:answer.reply_to_message;
-  if(update.update_id!==proof.update_id||choice.question_id!==proof.source.question_id||choice.answer_kind!==proof.source.answer_kind||choice.question_message_id!==proof.message_id||choice.question_message_date!==proof.message_date||canonicalJson(route)!==canonicalJson(proof.route)||await choiceTextSha256(identity,binding)!==proof.text_sha256||answer.from?.id!==binding.sender_id||answer.from.is_bot!==false||target.from?.id!==binding.bot_id||target.from.is_bot!==true||target.chat.id!==binding.chat_id)deny();
-  const question=await db.get('SELECT * FROM dot_bridge_questions WHERE question_id=:id',{':id':choice.question_id});
-  if(!bound(question,binding)||question.sender_id!==binding.sender_id||question.state!=='accepted'||question.accepted_update_id!==proof.update_id||question.question_message_id!==proof.message_id||question.question_message_date!==proof.message_date||question.question_plain!==choice.question_plain||question.route_json!==canonicalJson(route)||question.accepted_choice_json!==canonicalJson(choice)||canonicalJson(JSON.parse(question.accepted_raw_update_json))!==canonicalJson(update))deny();
-  const original=await db.get('SELECT * FROM dot_bridge_attempts WHERE attempt_key=:key',{':key':'reply:'+question.request_key});
-  const metadata=await db.get('SELECT * FROM dot_bridge_ux_attempts WHERE attempt_key=:key',{':key':'reply:'+question.request_key});
-  if(!original||original.owner_id!==binding.owner_id||original.kind!=='reply'||original.state!=='sent'||original.telegram_message_id!==proof.message_id||original.text_hash!==question.payload_sha256||metadata?.payload_version!==2||metadata.payload_sha256!==question.payload_sha256||metadata.question_id!==question.question_id||metadata.route_json!==question.route_json)deny();
-  const payload=JSON.parse(question.payload_json),compiled=await compilePayload(payload);
-  if(compiled.canonical_json!==question.payload_json||compiled.payload_sha256!==question.payload_sha256)deny();
-  if(metadata.content_kind!==payload.content?.kind||payload.request_key!==question.request_key||payload.operation!=='reply'||!payload.question||canonicalJson(payload.route)!==question.route_json)deny();
-  if(choice.answer_kind==='button') {
-    const option=await db.get('SELECT * FROM dot_bridge_question_options WHERE token=:token',{':token':answer.data});
-    if(!option||option.question_id!==question.question_id||option.option_id!==choice.option_id||option.option_label!==choice.option_label||!payload.question.options.some(o=>o.option_id===option.option_id&&o.label===option.option_label))deny();
-  }
-  if(route.kind==='topic') {
-    const topic=await db.get('SELECT * FROM dot_bridge_topics WHERE thread_id=:id',{':id':route.thread_id});
-    if(!bound(topic,binding)||topic.state!=='open')throw Error('topic_unavailable');
-  }
-  return {route,question,inbox};
 }

@@ -89,7 +89,7 @@ test('native fresh revision one inspection loads the fixed project snapshot then
 
 test('lite status rejects choice-source receipts before native traffic',async t=>{
  const f=fixture(t);const r=data(await f.call({receipt:f.receipt({v:2,route:{kind:'topic',thread_id:707},source:{kind:'choice',question_id:'q1',answer_kind:'button'}})}));
- assert.equal(r?.ok,false);assert.equal(r.code,'unsupported_receipt_source');assert.deepEqual(f.calls,[]);assert.deepEqual(f.writes,[]);
+ assert.equal(r?.ok,false);assert.equal(r.code,'invalid_bridge_receipt');assert.deepEqual(f.calls,[]);assert.deepEqual(f.writes,[]);
 });
 
 test('MCP catalog exposes only the unchanged receipt selector for read-only request status',async()=>{

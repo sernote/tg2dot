@@ -4,8 +4,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import {
-  validateRoute, validateContent, validateQuestion, validateReceiptV2, validateRelayV2,
-  canonicalJson, compilePayload, choiceDigestProjection, choiceTextSha256,
+  validateRoute, validateContent, validateReceiptV2, validateRelayV2,
+  canonicalJson, compilePayload,
   relayIdentity, relayPayloadSha256,
 } from '../serverless/tgcloud/lib/ux-contract.js';
 const clone = v => structuredClone(v);
@@ -13,17 +13,13 @@ const route = { kind: 'topic', thread_id: 17 };
 const question = { question_key: 'q_1', options: [{ option_id: 'yes', label: 'Да' }, { option_id: 'no', label: 'Нет' }], expires_in_seconds: 86400 };
 const payload = { v: 2, operation: 'reply', request_key: '9001:101', route, reply_message_id: 55, content: { kind: 'plain', text: 'Pick 😀' }, question: null };
 const table = cells => ({ ...clone(payload), content: { kind: 'rich', blocks: [{ type: 'table', cells: cells.map(row => row.map(text => [{ type: 'text', text }])) }] } });
-const choice = { question_id: 'q_1', question_message_id: 55, question_message_date: 100, question_plain: 'Pick 😀', answer_kind: 'button', option_id: 'yes', option_label: 'Да', text: null };
-const update = { update_id: 101, callback_query: { id: 'callback1', from: { id: 42, is_bot: false }, data: 'stored-token', message: { message_id: 55, date: 100, chat: { id: 42, type: 'private' }, message_thread_id: 17, from: { id: 9001, is_bot: true }, text: 'Pick 😀' } } };
-const relay = { v: 2, update, issued_at: 102, route, choice };
-const binding = { bot_id: 9001, chat_id: 42, sender_id: 42 };
-const receipt = { v: 2, bot_id: 9001, chat_id: 42, sender_id: 42, message_id: 55, update_id: 101, message_date: 100, received_at: 102, text_sha256: 'a'.repeat(64), route, source: { kind: 'choice', question_id: 'q_1', answer_kind: 'button' } };
+const choice = null;
+const update = {update_id:101,message:{message_id:55,date:100,from:{id:42},chat:{id:42,type:'private'},message_thread_id:17,text:'Pick 😀'}};
+const relay = {v:2,update,issued_at:102,route,choice};
+const receipt = { v: 2, bot_id: 9001, chat_id: 42, sender_id: 42, message_id: 55, update_id: 101, message_date: 100, received_at: 102, text_sha256: 'a'.repeat(64), route, source: { kind: 'message' } };
 const sha = s => createHash('sha256').update(s, 'utf8').digest('hex');
 // Hand-ordered fixture JSON, never the production canonicalizer as hash oracle.
 const plainPayloadJson = text => '{"content":{"kind":"plain","text":' + JSON.stringify(text) + '},"operation":"reply","question":null,"reply_message_id":55,"request_key":"9001:101","route":{"kind":"topic","thread_id":17},"v":2}';
-const questionPayloadJson = '{"content":{"kind":"plain","text":"Pick 😀"},"operation":"reply","question":{"expires_in_seconds":86400,"options":[{"label":"Да","option_id":"yes"},{"label":"Нет","option_id":"no"}],"question_key":"q_1"},"reply_message_id":55,"request_key":"9001:101","route":{"kind":"topic","thread_id":17},"v":2}';
-const projectionJson = '{"bot_id":9001,"chat_id":42,"choice":{"answer_kind":"button","option_id":"yes","option_label":"Да","question_id":"q_1","question_message_date":100,"question_message_id":55,"question_plain":"Pick 😀","text":null},"route":{"kind":"topic","thread_id":17},"sender_id":42,"update_id":101,"v":2}';
-const relayIdentityJson = '{"choice":{"answer_kind":"button","option_id":"yes","option_label":"Да","question_id":"q_1","question_message_date":100,"question_message_id":55,"question_plain":"Pick 😀","text":null},"route":{"kind":"topic","thread_id":17},"update":{"callback_query":{"data":"stored-token","from":{"id":42,"is_bot":false},"id":"callback1","message":{"chat":{"id":42,"type":"private"},"date":100,"from":{"id":9001,"is_bot":true},"message_id":55,"message_thread_id":17,"text":"Pick 😀"}},"update_id":101},"v":2}';
 
 test('canonical JSON sorts object keys, preserves arrays and validates JSON scalars', () => {
   assert.equal(canonicalJson({ z: [2, 1], a: { z: '😀éЯ', a: true }, n: null }), '{"a":{"a":true,"z":"😀éЯ"},"n":null,"z":[2,1]}');
@@ -37,26 +33,22 @@ test('rich table identity distinguishes structures with the same flattened plain
   const b = (await compilePayload(tableB)).payload_sha256;
   assert.match(a, /^[a-f0-9]{64}$/); assert.match(b, /^[a-f0-9]{64}$/); assert.notEqual(a, b);
 });
-test('payload hashes are domain-separated canonical UTF-8 and bind route and ordered options', async () => {
-  const p = { ...payload, question };
+test('payload hashes are domain-separated canonical UTF-8 and bind route ', async () => {
+  const p = payload;
   const result = await compilePayload(p);
-  assert.equal(result.canonical_json, questionPayloadJson);
-  assert.equal(result.payload_sha256, sha('dot-ux-payload-v2.' + questionPayloadJson));
+  assert.equal(result.canonical_json, plainPayloadJson(p.content.text));
+  assert.equal(result.payload_sha256, sha('dot-ux-payload-v2.' + plainPayloadJson(p.content.text)));
   assert.equal((await compilePayload(Object.fromEntries(Object.entries(p).reverse()))).payload_sha256, result.payload_sha256);
   assert.notEqual((await compilePayload({ ...p, route: { kind: 'legacy_general' } })).payload_sha256, result.payload_sha256);
-  assert.notEqual((await compilePayload({ ...p, question: { ...question, options: [...question.options].reverse() } })).payload_sha256, result.payload_sha256);
   assert.equal((await compilePayload({ ...payload, operation: 'notify', request_key: 'notice_1', reply_message_id: null })).payload_sha256.length, 64);
 });
 test('malformed/version-one payloads reject rather than implicitly selecting version two', async () => {
   const absent = clone(payload); delete absent.route;
   for (const p of [absent, { ...payload, v: 1 }, { ...payload, extra: true }, { ...payload, route: null }, { ...payload, question: { ...question, expires_in_seconds: 86401 } }, { ...payload, question: { ...question, options: Array.from({ length: 9 }, (_, n) => ({ option_id: 'o' + n, label: 'a' })) } }, { ...payload, content: { kind: 'plain', text: '\ud800' } }, { ...payload, operation: 'begin' }, { ...payload, request_key: 'notice_1' }, { ...payload, operation: 'notify', reply_message_id: null }, { ...payload, request_key: '09001:101' }, { ...payload, request_key: '9007199254740992:101' }, { ...payload, operation: 'notify', request_key: 'notice_1' }]) await assert.rejects(compilePayload(p), /^Error: invalid_ux_payload$/);
 });
-test('routes and questions have exact bounded shapes', () => {
+test('routes have exact bounded shapes', () => {
   assert.equal(validateRoute(route), true); assert.equal(validateRoute({ kind: 'legacy_general' }), true);
   for (const v of [null, {}, { kind: 'topic' }, { kind: 'topic', thread_id: 0 }, { kind: 'topic', thread_id: 1.1 }, { kind: 'legacy_general', thread_id: 1 }, { ...route, extra: true }]) assert.equal(validateRoute(v), false);
-  assert.equal(validateQuestion(question), true);
-  assert.equal(validateQuestion({ ...question, options: question.options.map(o => ({ ...o, label: 'same' })) }), true);
-  for (const q of [{ ...question, expires_in_seconds: 0 }, { ...question, expires_in_seconds: 86401 }, { ...question, question_key: 'bad.key' }, { ...question, options: [] }, { ...question, options: [question.options[0], question.options[0]] }, { ...question, options: [{ option_id: 'a', label: '😀'.repeat(81) }] }, { ...question, extra: true }, { ...question, options: [{ option_id: 'a', label: '\ud800' }] }]) assert.equal(validateQuestion(q), false);
 });
 test('complete bridge AST validates exact variants, language and secure links', () => {
   const blocks = [
@@ -101,33 +93,12 @@ test('receipt v2 never reinterprets v1 and binds explicit route and source', () 
   const absent = clone(receipt); delete absent.route;
   for (const r of [v1, absent, { ...receipt, extra: true }, { ...receipt, source: { kind: 'choice', question_id: 'q', answer_kind: 'voice' } }, { ...receipt, source: { kind: 'message', question_id: 'q' } }, { ...receipt, message_id: 0 }, { ...receipt, text_sha256: 'x'.repeat(64) }]) assert.equal(validateReceiptV2(r), false);
 });
-test('relay v2 validates exact choice button/text shapes, preserves raw update and rejects v1', () => {
-  assert.equal(validateRelayV2(relay), true);
-  const legacy = clone(relay); legacy.route = { kind: 'legacy_general' }; delete legacy.update.callback_query.message.message_thread_id;
-  assert.equal(validateRelayV2(legacy), true);
-  const message = { update_id: 101, message: { message_id: 56, date: 101, from: { id: 42 }, chat: { id: 42, type: 'private' }, message_thread_id: 17, text: 'Other', reply_to_message: update.callback_query.message } };
-  assert.equal(validateRelayV2({ ...relay, update: message, choice: { ...choice, answer_kind: 'text', option_id: null, option_label: null, text: 'Other' } }), true);
-  assert.equal(validateRelayV2({ ...relay, update: message, choice: null }), true);
-  const absent = clone(relay); delete absent.route;
-  for (const r of [absent, { v: 1, update, issued_at: 102 }, { ...relay, extra: true }, { ...relay, choice: { ...choice, text: 'confused' } }, { ...relay, choice: { ...choice, answer_kind: 'text' } }, { ...relay, choice: { ...choice, question_message_id: 0 } }, { ...relay, choice: { ...choice, question_plain: '😀'.repeat(16001) } }, { ...relay, choice: { ...choice, option_id: null } }, { ...relay, choice: { ...choice, extra: true } }]) assert.equal(validateRelayV2(r), false);
-});
-test('choice projection hashes actual sender/update, fixed binding, route and exact answer context', async () => {
-  const expected = { v: 2, bot_id: 9001, chat_id: 42, sender_id: 42, update_id: 101, route, choice };
-  assert.deepEqual(choiceDigestProjection(relay, binding), expected);
-  assert.equal(await choiceTextSha256(relay, binding), sha('telegram-choice-answer-v2.' + projectionJson));
-  assert.notEqual(await choiceTextSha256({ ...relay, choice: { ...choice, option_label: 'Other' } }, binding), await choiceTextSha256(relay, binding));
-  assert.notEqual(await choiceTextSha256({ ...relay, update: { ...update, callback_query: { ...update.callback_query, from: { id: 43 } } } }, binding), await choiceTextSha256(relay, binding));
-  assert.throws(() => choiceDigestProjection({ ...relay, choice: null }, binding), /^Error: invalid_choice_projection$/);
-});
 test('relay durable identity excludes only issued_at and shares a domain-separated digest', async () => {
   assert.deepEqual(relayIdentity(relay), { v: 2, update, route, choice });
-  assert.equal(await relayPayloadSha256(relay), sha('dot-serverless-payload-v2.' + relayIdentityJson));
+  assert.equal(await relayPayloadSha256(relay), sha('dot-serverless-payload-v2.' + canonicalJson({choice,route,update,v:2})));
   assert.equal(await relayPayloadSha256({ ...relay, issued_at: 999 }), await relayPayloadSha256(relay));
-  assert.notEqual(await relayPayloadSha256({ ...relay, route: { kind: 'topic', thread_id: 18 }, update: { ...update, callback_query: { ...update.callback_query, message: { ...update.callback_query.message, message_thread_id: 18 } } } }), await relayPayloadSha256(relay));
+  assert.notEqual(await relayPayloadSha256({ ...relay, route: { kind: 'topic', thread_id: 18 }, update: { ...update, message: { ...update.message, message_thread_id: 18 } } }), await relayPayloadSha256(relay));
   assert.throws(() => relayIdentity({ ...relay, v: 1 }), /^Error: invalid_relay_v2$/);
-});
-test('receiver generated contract is byte-for-byte canonical source', () => {
-  assert.equal(readFileSync(new URL('../../receiver/worker/lib/ux-contract.mjs', import.meta.url), 'utf8'), readFileSync(new URL('../serverless/tgcloud/lib/ux-contract.js', import.meta.url), 'utf8'));
 });
 test('native module resolves invocation WebCrypto and correctly encodes UTF-8 without host APIs', () => {
   const source = readFileSync(new URL('../serverless/tgcloud/lib/ux-contract.js', import.meta.url), 'utf8');
@@ -138,56 +109,16 @@ test('native module resolves invocation WebCrypto and correctly encodes UTF-8 wi
 
 test('sparse AST and option arrays do not evade nonempty/schema/node bounds',()=>{
  for(const content of [{kind:'rich',blocks:Array(1)}, {kind:'rich',blocks:[{type:'paragraph',text:Array(1)}]}, {kind:'rich',blocks:[{type:'table',cells:[Array(1)]}]}])assert.equal(validateContent(content),false);
- assert.equal(validateQuestion({...question,options:Array(1)}),false);
 });
 
 test('canonical failures and malformed projection inputs expose only bounded errors',()=>{
  const hostile={};Object.defineProperty(hostile,'secret',{enumerable:true,get(){throw Error('sensitive fixture content');}});
  assert.throws(()=>canonicalJson(hostile),/^Error: invalid_canonical_value$/);
- assert.throws(()=>choiceDigestProjection(null,binding),/^Error: invalid_choice_projection$/);
- assert.throws(()=>choiceDigestProjection({},binding),/^Error: invalid_choice_projection$/);
 });
 test('UTF-8 hashing covers scalar encoding boundaries against independent Node digest',async()=>{
  const p={...payload,content:{kind:'plain',text:'ASCII \u007f\u0080\u07ff\u0800\uffff\u{10000}\u{10ffff} éЯ中😀'}};
  const result=await compilePayload(p);
  assert.equal(result.payload_sha256,sha('dot-ux-payload-v2.'+plainPayloadJson(p.content.text)));
-});
-
-test('relay source branches reject reinterpretation, mixed kinds and inaccessible callbacks',()=>{
- const message={message_id:56,date:101,from:{id:42,is_bot:false},chat:{id:42,type:'private'},message_thread_id:17,text:'Other',reply_to_message:update.callback_query.message};
- const textChoice={...choice,answer_kind:'text',option_id:null,option_label:null,text:'Other'};
- const textRelay={...relay,update:{update_id:101,message},choice:textChoice};
- assert.equal(validateRelayV2(textRelay),true);
- assert.equal(validateRelayV2({...textRelay,choice:null}),true);
- for(const candidate of [
-  {...relay,choice:null},
-  {...relay,update:{update_id:101,message}},
-  {...textRelay,update},
-  {...relay,update:{...update,message}},
-  {...relay,update:{...update,edited_message:message}},
-  {...textRelay,update:{...textRelay.update,extra:true}},
-  {...relay,update:{...update,callback_query:{...update.callback_query,inline_message_id:'inline'}}},
-  {...relay,update:{...update,callback_query:{...update.callback_query,message:{...update.callback_query.message,date:0}}}},
-  {...relay,update:{...update,callback_query:{...update.callback_query,message:undefined}}},
-  {...relay,update:{...update,callback_query:{...update.callback_query,from:{id:0}}}},
-  {...relay,choice:{...choice,question_message_id:99}},
-  {...relay,choice:{...choice,question_message_date:99}},
-  {...relay,route:{kind:'topic',thread_id:99}},
-  {...relay,route:{kind:'legacy_general'}},
-  {...textRelay,choice:{...textChoice,text:'invented'}},
-  {...textRelay,update:{update_id:101,message:{...message,reply_to_message:{...message.reply_to_message,message_id:99}}}},
- ])assert.equal(validateRelayV2(candidate),false);
-});
-
-test('text choice requires the confirmed question reply ID, date and route',()=>{
- const message={message_id:56,date:101,from:{id:42,is_bot:false},chat:{id:42,type:'private'},message_thread_id:17,text:'Other',reply_to_message:clone(update.callback_query.message)};
- const envelope={...relay,update:{update_id:101,message},choice:{...choice,answer_kind:'text',option_id:null,option_label:null,text:'Other'}};
- assert.equal(validateRelayV2(envelope),true);
- const missing=clone(envelope);delete missing.update.message.reply_to_message;
- assert.equal(validateRelayV2(missing),false);
- for(const target of [null,{...message.reply_to_message,message_id:99},{...message.reply_to_message,date:99},{...message.reply_to_message,message_thread_id:99}]){
-  assert.equal(validateRelayV2({...envelope,update:{update_id:101,message:{...message,reply_to_message:target}}}),false);
- }
 });
 
 test('HTTPS host validation rejects forbidden authority characters without rejecting valid paths',()=>{
@@ -196,12 +127,9 @@ test('HTTPS host validation rejects forbidden authority characters without rejec
  for(const url of ['https://example.com','https://xn--e1afmkfd.xn--p1ai','https://пример.рф','https://[2001:db8::1]/','https://example.com/a^b?x=|'])assert.equal(validateContent(link(url)),true,url);
 });
 
-for(const mode of ['getter','proxy'])test(`pure payload and choice helpers bound throwing ${mode} failures`,async()=>{
+for(const mode of ['getter','proxy'])test(`pure payload helpers bound throwing ${mode} failures`,async()=>{
   const broken=value=>mode==='getter'?Object.defineProperty({...value},Object.keys(value)[0],{enumerable:true,get(){throw Error('private-error-data');}}):new Proxy(value,{ownKeys(){throw Error('private-error-data');},get(){throw Error('private-error-data');}});
   await assert.rejects(compilePayload(broken(payload)),e=>e.message==='invalid_ux_payload');
-  assert.throws(()=>choiceDigestProjection(broken({update,route,choice}),binding),e=>e.message==='invalid_choice_projection');
-  assert.throws(()=>choiceDigestProjection({update,route,choice},broken(binding)),e=>e.message==='invalid_choice_projection');
-  await assert.rejects(choiceTextSha256(broken({update,route,choice}),binding),e=>e.message==='invalid_choice_projection');
 });
 
 test('optional topic display is bounded exact and identity-bound without changing absent or receipt authority',async()=>{
@@ -209,11 +137,9 @@ test('optional topic display is bounded exact and identity-bound without changin
   assert.equal(validateRelayV2(displayed),true);
   assert.deepEqual(relayIdentity(displayed).display,displayed.display);
   assert.notEqual(await relayPayloadSha256(displayed),await relayPayloadSha256(relay));
-  assert.equal(await choiceTextSha256(displayed,binding),await choiceTextSha256(relay,binding));
-  assert.deepEqual(choiceDigestProjection(displayed,binding),choiceDigestProjection(relay,binding));
   assert.deepEqual(relayIdentity(relay),{v:2,update,route,choice});
   for(const display of [null,{}, {topic_name:''},{topic_name:'x'.repeat(129)},{topic_name:'\ud800'},{topic_name:1},{topic_name:'Good',route:{kind:'topic',thread_id:99}}])assert.equal(validateRelayV2({...clone(relay),display}),false);
   assert.equal(validateRelayV2({...clone(relay),display:{topic_name:'x'.repeat(128)}}),true);
-  const general=clone(displayed);general.route={kind:'legacy_general'};delete general.update.callback_query.message.message_thread_id;
+  const general=clone(displayed);general.route={kind:'legacy_general'};delete general.update.message.message_thread_id;
   assert.equal(validateRelayV2(general),false);
 });

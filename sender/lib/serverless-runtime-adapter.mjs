@@ -5,8 +5,7 @@
  * HTTP cancellation does not cancel native execution; uncertainty NEVER resends.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { validateReceiptV2, validateContent, validateQuestion, canonicalJson, compilePayload } from '../serverless/tgcloud/lib/ux-contract.js';
-import { projectQuestionContent } from '../serverless/tgcloud/lib/ux-rich.js';
+import { validateReceiptV2, validateContent, canonicalJson, compilePayload } from '../serverless/tgcloud/lib/ux-contract.js';
 import { runtimeSources } from './serverless-runtime-bundle.mjs';
 const MODULE='endpoints/dotBridge';
 const SOURCE_KEYS=['endpoints/dotBridge','lib/dotBridge'];
@@ -17,7 +16,7 @@ const SETTLED_STATES=new Set(['sent','settled','not_attempted']);
 const NO_EFFECT_CODES={complete:new Set(['confirmed_reply_required']),keep:new Set(['response_not_started','response_already_finished','response_activity_expired','status_storage_required','indicator_kind_mismatch','invalid_runtime_arguments']),end:new Set(['status_storage_required']),begin:new Set(['response_already_finished','response_activity_expired','status_storage_required','indicator_kind_mismatch','invalid_runtime_arguments'])};
 const PROOF_KEYS=['v','bot_id','chat_id','sender_id','message_id','update_id','message_date','received_at','text_sha256'];
 const STATES=['sent','rejected','ambiguous','not_started'];
-const CODES=new Set(['question_admission_disabled','status_storage_required','status_storage_invalid','indicator_kind_mismatch','question_edit_not_supported','question_not_supported','rich_fallback_too_long','invalid_ux_payload','native_ux_route_required','ux_not_active','unsupported_receipt_source','verified_route_required','topic_route_required','topic_unavailable','verified_historical_route_required','bot_identity_changed','bridge_not_active','bridge_operation_in_progress','bridge_storage_unavailable','completion_already_attempted_with_other_text','confirmed_reply_required','draft_outcome_uncertain','edit_outcome_storage_uncertain','invalid_bridge_receipt','invalid_runtime_arguments','management_binding_mismatch','management_contract_required','notification_key_content_mismatch','operation_lock_lost','owner_not_configured','receipt_binding_mismatch','reply_already_attempted_with_other_text','response_activity_expired','response_already_finished','response_not_started','send_outcome_storage_uncertain','stale_bridge_receipt','telegram_auth_failed','telegram_conflict','telegram_network_uncertain','telegram_rate_limited','telegram_rejected','telegram_response_uncertain','verified_receipt_proof_required','unexpected_receipt_proof','serverless_response_invalid','serverless_response_too_large','serverless_response_interrupted','serverless_network_uncertain','serverless_redirect_refused','serverless_access_rejected','serverless_request_rejected','serverless_outcome_storage_uncertain','serverless_runtime_failure','serverless_runtime_reconciliation_required']);
+const CODES=new Set(['status_storage_required','status_storage_invalid','indicator_kind_mismatch','rich_fallback_too_long','invalid_ux_payload','native_ux_route_required','ux_not_active','unsupported_receipt_source','verified_route_required','topic_route_required','topic_unavailable','verified_historical_route_required','bot_identity_changed','bridge_not_active','bridge_operation_in_progress','bridge_storage_unavailable','completion_already_attempted_with_other_text','confirmed_reply_required','draft_outcome_uncertain','edit_outcome_storage_uncertain','invalid_bridge_receipt','invalid_runtime_arguments','management_binding_mismatch','management_contract_required','notification_key_content_mismatch','operation_lock_lost','owner_not_configured','receipt_binding_mismatch','reply_already_attempted_with_other_text','response_activity_expired','response_already_finished','response_not_started','send_outcome_storage_uncertain','stale_bridge_receipt','telegram_auth_failed','telegram_conflict','telegram_network_uncertain','telegram_rate_limited','telegram_rejected','telegram_response_uncertain','verified_receipt_proof_required','unexpected_receipt_proof','serverless_response_invalid','serverless_response_too_large','serverless_response_interrupted','serverless_network_uncertain','serverless_redirect_refused','serverless_access_rejected','serverless_request_rejected','serverless_outcome_storage_uncertain','serverless_runtime_failure','serverless_runtime_reconciliation_required']);
 const REASONS=new Set(['reply_message_not_found','chat_not_found','bot_blocked','user_deactivated','unclassified_telegram_rejection']);
 const record=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const has=(v,k)=>Object.prototype.hasOwnProperty.call(v,k);
@@ -39,7 +38,7 @@ const reject=code=>{throw new SafeError(code);};
 export function validServerlessRuntimeArgs(operation,args){
  if(!OPERATIONS.includes(operation)||!record(args))return false;
  if(operation==='status')return only(args,['notification_key'])&&(!has(args,'notification_key')||validKey(args.notification_key));
- if(ONCE.includes(operation)&&has(args,'content'))return only(args,operation==='notify'?['notification_key','content','topic_key']:operation==='reply'?['content','question']:['content'])&&validateContent(args.content)&&!has(args,'text')&&(operation==='notify'?validKey(args.notification_key)&&(!has(args,'topic_key')||validKey(args.topic_key)):(!has(args,'question')||validateQuestion(args.question)));
+ if(ONCE.includes(operation)&&has(args,'content'))return only(args,operation==='notify'?['notification_key','content','topic_key']:['content'])&&validateContent(args.content)&&!has(args,'text')&&(operation==='notify'?validKey(args.notification_key)&&(!has(args,'topic_key')||validKey(args.topic_key)):true);
  if(operation==='notify')return only(args,['notification_key','text'])&&Object.keys(args).length===2&&validKey(args.notification_key)&&fullText(args.text);
  if(operation==='end')return only(args,['reason'])&&Object.keys(args).length===1&&['finished','waiting'].includes(args.reason);
  if(operation==='begin'||operation==='keep')return only(args,['text','kind'])&&(!has(args,'kind')||['draft','typing'].includes(args.kind))&&(!has(args,'text')||text(args.text))&&!(args.kind==='typing'&&has(args,'text'));
@@ -49,7 +48,6 @@ function validateProof(proof,bound,operation,now){
  if(proof===undefined){if(EVENT_OPS.includes(operation))reject('verified_receipt_proof_required');return;}
  if(operation==='notify')reject('unexpected_receipt_proof');
  if(proof?.v===2?!validateReceiptV2(proof):!only(proof,PROOF_KEYS)||Object.keys(proof).length!==PROOF_KEYS.length||proof.v!==1||PROOF_KEYS.slice(1,8).some(k=>!positive(proof[k]))||!validHash(proof.text_sha256))reject('invalid_bridge_receipt');
- if(proof.v===2&&proof.source.kind==='choice'&&!['reply','complete','status'].includes(operation))reject('unsupported_receipt_source');
  const seconds=Math.floor(now/1000);
  if(proof.received_at<seconds-86400||proof.received_at>seconds+60||proof.message_date>proof.received_at+60)reject('stale_bridge_receipt');
  if(proof.bot_id!==bound.bot_id||proof.chat_id!==bound.chat_id||proof.sender_id!==bound.sender_id||proof.chat_id!==proof.sender_id)reject('receipt_binding_mismatch');
@@ -214,16 +212,14 @@ export async function runServerlessRuntime(operation,args,{db,userId,bound,proof
   const readOp=()=>get('SELECT * FROM telegram_serverless_transport WHERE key=? AND user_id=?',opKey,userId);
   opRow=baseKey&&operation!=='status'?await readOp():null;
   const ux=has(args,'content'),plainUx=proof&&has(args,'text')&&ONCE.includes(operation)&&(proof.v===2||operation==='complete'&&!!await get('SELECT transport_key FROM telegram_ux_attempt_metadata WHERE transport_key=? AND user_id=?','event:'+eventKey+'/reply',userId)),sidecar=ux||plainUx;
-  const questionAdmission=async()=>{if(has(args,'question')){const gate=await get('SELECT enabled,question_admission_enabled FROM telegram_ux_feature_state WHERE singleton=1 AND user_id=?',userId);if(gate?.enabled!==1)reject('ux_not_active');if(gate.question_admission_enabled!==1)reject('question_admission_disabled');}};
-  let requestContent;
-  try {requestContent=ux?(has(args,'question')?projectQuestionContent(args.content):args.content):plainUx?{kind:'plain',text:args.text}:null;}catch(error){reject(error?.message==='rich_fallback_too_long'?'rich_fallback_too_long':'invalid_ux_payload');}
+  const requestContent=ux?args.content:plainUx?{kind:'plain',text:args.text}:null;
   let wireArgs=args,uxPayload=null,uxHash=null;
   const readMetadata=()=>get('SELECT * FROM telegram_ux_attempt_metadata WHERE transport_key=?',opKey);
   const metadata=sidecar?await readMetadata():null;
   if(ux && opRow && !metadata)return handled(fail(mismatch(operation)));
   if(sidecar && metadata) {
-   if(!opRow || metadata.user_id!==userId || metadata.payload_version!==2 || metadata.question_id!==null || metadata.content_kind!==requestContent.kind || metadata.topic_key!==(args.topic_key??null))return handled(fail(mismatch(operation)));
-   try {uxPayload={v:2,operation,request_key:proof?eventKey:args.notification_key,route:JSON.parse(metadata.route_json),reply_message_id:metadata.reply_message_id,content:requestContent,question:args.question??null};uxHash=(await compilePayload(uxPayload)).payload_sha256;}catch{return handled(fail(mismatch(operation)));}
+   if(!opRow || metadata.user_id!==userId || metadata.payload_version!==2 || metadata.content_kind!==requestContent.kind || metadata.topic_key!==(args.topic_key??null))return handled(fail(mismatch(operation)));
+   try {uxPayload={v:2,operation,request_key:proof?eventKey:args.notification_key,route:JSON.parse(metadata.route_json),reply_message_id:metadata.reply_message_id,content:requestContent,question:null};uxHash=(await compilePayload(uxPayload)).payload_sha256;}catch{return handled(fail(mismatch(operation)));}
    if(uxHash!==metadata.payload_sha256 || (operation==='reply' && proof?.v===2 && canonicalJson(uxPayload.route)!==canonicalJson(proof.route)))return handled(fail(mismatch(operation)));
   }
   let textHash=operation==='end'?digest('end:'+args.reason):ux?uxHash:has(args,'text')?digest(args.text):null;
@@ -238,7 +234,6 @@ export async function runServerlessRuntime(operation,args,{db,userId,bound,proof
   if(operation==='end'&&opRow?.state==='settled')return handled(savedResult(opRow));
   if(plainUx&&opRow&&!metadata&&opRow.state==='not_attempted')return handled({...savedResult(opRow),replayed:true});
   if(opRow&&ONCE.includes(operation)&&opRow.state==='sent')return handled({...savedResult(opRow),replayed:true});
-  if(has(args,'question')&&!opRow)await questionAdmission();
   if(ux&&!opRow){if((await get('SELECT enabled FROM telegram_ux_feature_state WHERE singleton=1 AND user_id=?',userId))?.enabled!==1)return handled(fail('ux_not_active'));}
   if(mode!=='active'&&!inspectOnly){
    if(operation==='status'&&anchor){const rows=await allRows();const selected=rows.find(r=>r.operation==='notify');return handled({ok:true,found:!!selected,outcome:selected?{...savedResult(selected),replayed:true}:null,serverless_runtime_paused:true,telegram_contacted:false,automatic_retry_allowed:false});}
@@ -320,13 +315,12 @@ export async function runServerlessRuntime(operation,args,{db,userId,bound,proof
    return handled(saved&&ONCE.includes(operation)?{...savedResult(saved),replayed:true}:uncertain('serverless_runtime_reconciliation_required'));
   }
   if(sidecar && !opRow) {
-   await questionAdmission();
    const ready=ux?await get('SELECT enabled FROM telegram_ux_feature_state WHERE singleton=1 AND user_id=?',userId):null;
    if(ux&&ready?.enabled!==1)return handled(fail('ux_not_active'));
-   const resolved=await request('resolve_ux_payload',{operation,content:requestContent,...(has(args,'question')?{question:args.question}:{}),...(operation==='notify'?{notification_key:args.notification_key,...(has(args,'topic_key')?{topic_key:args.topic_key}:{})}:{})});
+   const resolved=await request('resolve_ux_payload',{operation,content:requestContent,...(operation==='notify'?{notification_key:args.notification_key,...(has(args,'topic_key')?{topic_key:args.topic_key}:{})}:{})});
    if(!resolved.ok)return handled(publicResult(resolved));
    uxPayload=resolved.payload;uxHash=resolved.payload_sha256;
-   if(uxPayload.operation!==operation || uxPayload.request_key!==(proof?eventKey:args.notification_key) || canonicalJson(uxPayload.content)!==canonicalJson(requestContent) || canonicalJson(uxPayload.question)!==canonicalJson(args.question??null) || (operation==='reply'&&(uxPayload.reply_message_id!==proof.message_id || (proof.v===2&&canonicalJson(uxPayload.route)!==canonicalJson(proof.route)))))reject('serverless_response_invalid');
+   if(uxPayload.operation!==operation || uxPayload.request_key!==(proof?eventKey:args.notification_key) || canonicalJson(uxPayload.content)!==canonicalJson(requestContent) || uxPayload.question!==null || (operation==='reply'&&(uxPayload.reply_message_id!==proof.message_id || (proof.v===2&&canonicalJson(uxPayload.route)!==canonicalJson(proof.route)))))reject('serverless_response_invalid');
    textHash=ux?uxHash:digest(args.text);if(ux)wireArgs={payload:uxPayload,payload_sha256:uxHash};
   }
   if(!anchor){
@@ -351,26 +345,24 @@ export async function runServerlessRuntime(operation,args,{db,userId,bound,proof
    return handled({...savedResult(opRow),replayed:true});
   }
   if(sidecar) {
-   await questionAdmission();
    if(ux&&(await get('SELECT enabled FROM telegram_ux_feature_state WHERE singleton=1 AND user_id=?',userId))?.enabled!==1)reject('ux_not_active');
-   const inserted=await run('INSERT OR IGNORE INTO telegram_ux_attempt_metadata (transport_key,user_id,payload_version,payload_sha256,route_json,content_kind,question_id,reply_message_id,topic_key) SELECT ?,?,2,?,?,?,NULL,?,? WHERE NOT EXISTS (SELECT 1 FROM telegram_serverless_transport WHERE key=?) AND (?=0 OR EXISTS (SELECT 1 FROM telegram_ux_feature_state WHERE singleton=1 AND user_id=? AND enabled=1 AND question_admission_enabled=1))',opKey,userId,uxHash,canonicalJson(uxPayload.route),uxPayload.content.kind,uxPayload.reply_message_id,args.topic_key??null,opKey,has(args,'question')?1:0,userId);
+   const inserted=await run('INSERT OR IGNORE INTO telegram_ux_attempt_metadata (transport_key,user_id,payload_version,payload_sha256,route_json,content_kind,reply_message_id,topic_key) SELECT ?,?,2,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM telegram_serverless_transport WHERE key=?)',opKey,userId,uxHash,canonicalJson(uxPayload.route),uxPayload.content.kind,uxPayload.reply_message_id,args.topic_key??null,opKey);
    if(Number(inserted.meta?.changes)!==1)reject('serverless_transport_journal_invalid');
    const saved=await readMetadata();
-   if(saved?.user_id!==userId||saved.payload_version!==2||saved.payload_sha256!==uxHash||saved.route_json!==canonicalJson(uxPayload.route)||saved.content_kind!==uxPayload.content.kind||saved.question_id!==null||saved.reply_message_id!==uxPayload.reply_message_id||saved.topic_key!==(args.topic_key??null))reject('serverless_transport_journal_invalid');
+   if(saved?.user_id!==userId||saved.payload_version!==2||saved.payload_sha256!==uxHash||saved.route_json!==canonicalJson(uxPayload.route)||saved.content_kind!==uxPayload.content.kind||saved.reply_message_id!==uxPayload.reply_message_id||saved.topic_key!==(args.topic_key??null))reject('serverless_transport_journal_invalid');
   }
   // A failed reservation or storage acknowledgement leaves the owner locked.
   // It is never reaped or timed out, even if no network request actually began.
-  await questionAdmission();
   if(opRow){
-   const changed=await run("UPDATE telegram_serverless_transport SET text_hash=?,state='sending',result_json=NULL,updated_at=? WHERE key=? AND user_id=? AND state IN ('sent','settled','not_attempted') AND (?=0 OR EXISTS (SELECT 1 FROM telegram_ux_feature_state WHERE singleton=1 AND user_id=? AND enabled=1 AND question_admission_enabled=1))",textHash,timestamp(),opKey,userId,has(args,'question')?1:0,userId);
+   const changed=await run("UPDATE telegram_serverless_transport SET text_hash=?,state='sending',result_json=NULL,updated_at=? WHERE key=? AND user_id=? AND state IN ('sent','settled','not_attempted')",textHash,timestamp(),opKey,userId);
    if(Number(changed.meta?.changes)!==1)reject('serverless_transport_journal_invalid');
   }else{
-   const inserted=await run("INSERT OR IGNORE INTO telegram_serverless_transport (key,base_key,user_id,kind,operation,text_hash,state,result_json,created_at,updated_at) SELECT ?,?,?,?,?,?,'sending',NULL,?,? WHERE ?=0 OR EXISTS (SELECT 1 FROM telegram_ux_feature_state WHERE singleton=1 AND user_id=? AND enabled=1 AND question_admission_enabled=1)",opKey,baseKey,userId,kind,operation,textHash,timestamp(),timestamp(),has(args,'question')?1:0,userId);
+   const inserted=await run("INSERT OR IGNORE INTO telegram_serverless_transport (key,base_key,user_id,kind,operation,text_hash,state,result_json,created_at,updated_at) SELECT ?,?,?,?,?,?,'sending',NULL,?,?",opKey,baseKey,userId,kind,operation,textHash,timestamp(),timestamp());
    if(Number(inserted.meta?.changes)!==1)reject('serverless_transport_journal_invalid');
   }
   opRow=await readOp();
   let result;
-  try{await questionAdmission();if(ux&&(await get('SELECT enabled FROM telegram_ux_feature_state WHERE singleton=1 AND user_id=?',userId))?.enabled!==1)reject('ux_not_active');result=await request(operation,wireArgs);
+  try{if(ux&&(await get('SELECT enabled FROM telegram_ux_feature_state WHERE singleton=1 AND user_id=?',userId))?.enabled!==1)reject('ux_not_active');result=await request(operation,wireArgs);
    if(ONCE.includes(operation)&&result.ok&&result.status!=='sent')reject('serverless_response_invalid');
    if(operation==='end'&&result.ok&&!['finished','waiting'].includes(result.state))reject('serverless_response_invalid');
    if(operation!=='end'&&!ONCE.includes(operation)&&result.ok&&!((result.read_indication==='sent'&&result.thinking==='sent')||nonnegative(result.refresh_after_ms)))reject('serverless_response_invalid');

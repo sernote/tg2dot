@@ -2,7 +2,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { normalizeWebhookSecret, validWebhookSecret, BINDING } from './callback.mjs';
-import { validateRoute } from './ux-contract.mjs';
+import { validateRoute } from '../../../shared/ux-contract.mjs';
 const headers={'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'};
 const json=(value,status)=>new Response(JSON.stringify(value),{status,headers});
 const hash=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);

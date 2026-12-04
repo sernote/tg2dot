@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac, createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { database } from './helpers/database.mjs';
@@ -244,12 +244,9 @@ test('network uncertainty has attempt time but no fabricated response or accepta
 });
 
 
-test('additive timing migration preserves historical acceptance without inventing timestamps', t => {
-  const f = database(':memory:', false); t.after(() => f.sql.close());
-  const directory = new URL('../drizzle/', import.meta.url);
-  for (const file of readdirSync(directory).filter(file => /^000[0-3].*\.sql$/.test(file)).sort()) f.sql.exec(readFileSync(new URL(file, directory), 'utf8'));
+test('accepted rows without historical timing retain unknown timestamps', t => {
+  const f = database(); t.after(() => f.sql.close());
   f.sql.prepare("INSERT INTO telegram_updates (update_id,bot_id,chat_id,sender_id,message_id,message_date,received_at,kind,text,state,attempts) VALUES (1,100000002,100000001,100000001,1,1790800001,1790800001,'text','historic','accepted',1)").run();
-  f.sql.exec(readFileSync(new URL('0004_callback_timing.sql', directory), 'utf8'));
   const row = f.sql.prepare('SELECT * FROM telegram_updates').get();
   assert.equal(row.state, 'accepted'); assert.equal(row.text, 'historic'); assert.equal(row.attempts, 1);
   assert.equal(row.callback_attempt_started_at_ms, null); assert.equal(row.callback_response_at_ms, null); assert.equal(row.first_callback_accepted_at_ms, null);

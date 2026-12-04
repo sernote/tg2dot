@@ -22,17 +22,17 @@ export async function fixture(t){
 test('fixed read-only control verifies all bindings/getMe and exact baseline before known one-write steps',async t=>{
  const f=await fixture(t);const before=f.sql.prepare('SELECT * FROM dot_bridge_attempts').all();
  const status=await f.call('status');assert.equal(status.ok,true);assert.equal(status.prepared,false);assert.deepEqual(f.writes,[]);
- for(let step=0;step<10;step++){const n=f.writes.length;assert.equal((await f.call('prepare_step',step)).ok,true);assert.equal(f.writes.length,n+1);}
+ for(let step=0;step<7;step++){const n=f.writes.length;assert.equal((await f.call('prepare_step',step)).ok,true);assert.equal(f.writes.length,n+1);}
  assert.equal((await f.call('status')).prepared,true);assert.equal((await f.call('status')).enabled,false);assert.equal((await f.call('status')).topic_activation_at,null);
  assert.deepEqual(f.sql.prepare('SELECT * FROM dot_bridge_attempts').all(),before);
- assert.equal((await f.call('activate')).enabled,true);assert.deepEqual(f.sql.prepare('SELECT * FROM dot_bridge_attempts').all(),before);
+ assert.equal((await f.call('activate_rich_only')).enabled,true);assert.deepEqual(f.sql.prepare('SELECT * FROM dot_bridge_attempts').all(),before);
 });
 test('fixed control rejects schema drift, wrong owner/chat/bot, selectors and topics before write',async t=>{
  for(const bad of [{...context,owner_id:'other'},{...context,chat_id:202,sender_id:202},{...context,bot_id:2}]){const f=await fixture(t);assert.equal((await f.control({operation:'prepare_step',step:0},bad)).ok,false);assert.equal(f.writes.length,0);}
  for(const input of [{operation:'prepare_step',step:-1},{operation:'prepare_step',step:10},{operation:'activate',enabled:1},{operation:'status',sql:'SELECT 1'}]){const f=await fixture(t);assert.equal((await f.control(input,context)).ok,false);assert.equal(f.writes.length,0);}
  const f=await fixture(t);f.setBot({id:2,is_bot:true});assert.equal((await f.call('prepare_step',0)).code,'bot_identity_changed');assert.equal(f.writes.length,0);
  const g=await fixture(t);g.sql.exec("CREATE TRIGGER bad AFTER UPDATE ON dot_bridge_attempts BEGIN SELECT 1; END");assert.equal((await g.call('prepare_step',0)).code,'existing_schema_mismatch');assert.equal(g.writes.length,0);
- const h=await fixture(t);for(const s of UX_SCHEMA)h.sql.exec(s.sql);h.sql.exec("INSERT INTO dot_bridge_ux_config VALUES(1,'owner',9001,101,101,0,123,0)");assert.equal((await h.call('activate')).code,'general_only_required');assert.equal(h.writes.length,0);
+ const h=await fixture(t);for(const s of UX_SCHEMA)h.sql.exec(s.sql);h.sql.exec("INSERT INTO dot_bridge_ux_config VALUES(1,'owner',9001,101,101,0,123)");assert.equal((await h.call('activate_rich_only')).code,'general_only_required');assert.equal(h.writes.length,0);
 });
 test('empty exactly compatible config during additive preparation leaves legacy path available',async t=>{
  const sql=new DatabaseSync(':memory:');t.after(()=>sql.close());sql.exec(UX_SCHEMA[0].sql);
@@ -40,8 +40,8 @@ test('empty exactly compatible config during additive preparation leaves legacy 
  assert.equal(await readUxConfig(db,{owner_id:'owner',bot_id:9001,chat_id:101,sender_id:101},{includeDisabled:true}),null);
 });
 test('delivery rollback readonly inspection proves full binding and rich flags while relay is disabled',async t=>{
- const f=await fixture(t);for(let step=0;step<10;step++)await f.call('prepare_step',step);await f.call('activate_rich_only');f.sql.exec('UPDATE dot_bridge_relay_config SET enabled=0');const writes=f.writes.length;
+ const f=await fixture(t);for(let step=0;step<7;step++)await f.call('prepare_step',step);await f.call('activate_rich_only');f.sql.exec('UPDATE dot_bridge_relay_config SET enabled=0');const writes=f.writes.length;
  const {createUxControl}=await import('../tgcloud/lib/ux-control.js');const read=createUxControl({db:f.db,api:{async getMe(){return {id:9001,is_bot:true};}},readOnlyRelayDisabled:true});
- const state=await read({operation:'status'},context);assert.equal(state.ok,true);assert.equal(state.relay_enabled,false);assert.equal(state.chat_id,101);assert.equal(state.sender_id,101);assert.equal(state.enabled,true);assert.equal(state.question_admission_enabled,false);assert.equal(f.writes.length,writes);
+ const state=await read({operation:'status'},context);assert.equal(state.ok,true);assert.equal(state.relay_enabled,false);assert.equal(state.chat_id,101);assert.equal(state.sender_id,101);assert.equal(state.enabled,true);assert.equal(f.writes.length,writes);
  assert.equal((await f.call('status')).ok,false);assert.equal((await read({operation:'activate'},context)).ok,false);assert.equal(f.writes.length,writes);
 });

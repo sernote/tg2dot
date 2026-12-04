@@ -9,6 +9,7 @@
   "scripts": {
     "build": "node ../tools/check-config.mjs && node scripts/build-serverless-bundle.mjs && node scripts/build-worker.mjs",
     "validate": "node scripts/validate-artifact.mjs",
+    "pretest": "node scripts/build-serverless-bundle.mjs",
     "test": "node --experimental-vm-modules --disable-warning=ExperimentalWarning --test tests/*.test.mjs serverless/tests/*.test.mjs",
     "build:serverless": "node scripts/build-serverless-bundle.mjs",
     "db:generate": "drizzle-kit generate"

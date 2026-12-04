@@ -56,7 +56,7 @@ function fixture(t,{readiness={},badSignature=false,respond,freshDb=false}={}){
  const fetcher=async(url,init)=>{
   const body=init.body?JSON.parse(init.body):undefined;calls.push({url,init,body});if(respond){const result=await respond(url,init,body,{get revision(){return revision;},set revision(value){revision=value;},get modules(){return modules;},set modules(value){modules=value;}});if(result!==undefined)return result;}
   if(url.endsWith('/bridge/serverless/ready')){const raw=JSON.stringify({v:1,ready:true,bot_id:9001,chat_id:101,sender_id:101,accept_after:cutoff,relay_enabled:true,subscription_active:true,nonce:body.nonce,...readiness});return new Response(raw,{headers:{'content-type':'application/json','X-Dot-Serverless-Readiness':badSignature?'0'.repeat(64):createHmac('sha256',secret).update('dot-serverless-readiness-v1.'+raw).digest('hex')}});}
-  if(url.endsWith('/bridge/serverless/ux-ready')){const raw=JSON.stringify({v:2,ready:false,bot_id:9001,chat_id:101,sender_id:101,accept_after:cutoff,relay_enabled:true,subscription_active:true,choice_registration_active:false,schema_version:2,catalog_version:2,relay_version:2,receipt_version:2,nonce:body.nonce,...readiness});return new Response(raw,{headers:{'X-Dot-Serverless-Ux-Readiness':badSignature?'0'.repeat(64):createHmac('sha256',secret).update('dot-serverless-ux-readiness-v2.'+raw).digest('hex')}});}
+  if(url.endsWith('/bridge/serverless/ux-ready')){const raw=JSON.stringify({v:2,ready:true,bot_id:9001,chat_id:101,sender_id:101,accept_after:cutoff,relay_enabled:true,subscription_active:true,schema_version:2,catalog_version:2,relay_version:2,receipt_version:2,nonce:body.nonce,...readiness});return new Response(raw,{headers:{'X-Dot-Serverless-Ux-Readiness':badSignature?'0'.repeat(64):createHmac('sha256',secret).update('dot-serverless-ux-readiness-v2.'+raw).digest('hex')}});}
   if(url.endsWith('/manage/get'))return envelope({revision,canonical_modules:modules});
   if(url.endsWith('/manage/deploy')){revision=1;modules=structuredClone(body.changed_sources);return envelope({revision,canonical_modules:modules});}
   if(url.endsWith('/manage/webhook/sync')){synced=true;return envelope({in_sync:true});}
@@ -64,8 +64,8 @@ function fixture(t,{readiness={},badSignature=false,respond,freshDb=false}={}){
   assert.ok(url.endsWith('/manage/run'));const op=body.args.operation;
   if(body.module==='endpoints/dotInitialize')return envelope({result:{ok:true,initialized:true,table_count:4}});
   if(body.module==='endpoints/dotSetEnabled')return envelope({result:{ok:true,enabled:true,durable_attempts_preserved:true}});
-  if(body.module==='endpoints/dotDeliveryControl')return envelope({result:{ok:true,version:1,prepared:true,bot_id:9001,chat_id:101,sender_id:101,enabled:uxEnabled,question_admission_enabled:false,relay_enabled:enabled}});
-  if(body.module==='endpoints/dotUxControl'){if(op==='prepare_step')steps.push(body.args.step);if(op==='activate_rich_only')uxEnabled=true;return envelope({result:{ok:true,version:2,bot_id:9001,chat_id:101,sender_id:101,accept_after:cutoff,relay_enabled:true,prepared:steps.length===10,enabled:uxEnabled,question_admission_enabled:false,topic_activation_at:null,completed_steps:[...steps],step_count:10}});}
+  if(body.module==='endpoints/dotDeliveryControl')return envelope({result:{ok:true,version:1,prepared:true,bot_id:9001,chat_id:101,sender_id:101,enabled:uxEnabled,relay_enabled:enabled}});
+  if(body.module==='endpoints/dotUxControl'){if(op==='prepare_step')steps.push(body.args.step);if(op==='activate_rich_only')uxEnabled=true;return envelope({result:{ok:true,version:2,bot_id:9001,chat_id:101,sender_id:101,accept_after:cutoff,relay_enabled:true,prepared:steps.length===7,enabled:uxEnabled,topic_activation_at:null,completed_steps:[...steps],step_count:7}});}
   if(body.module==='endpoints/dotIngress')return envelope({result:op==='initialize'?{ok:true,initialized:true,table_count:2}:{ok:true,total_count:2,pending_count:1,accepted_count:1,rejected_count:0,private:secret}});
   assert.equal(body.module,'endpoints/dotRelay');if(op==='configure')return envelope({result:{ok:true,configured:true,already_configured:false,enabled}});if(op==='enable')enabled=true;if(op==='disable')enabled=false;return envelope({result:{ok:true,configured:true,enabled,key:relayKey}});
  };
@@ -75,11 +75,11 @@ function fixture(t,{readiness={},badSignature=false,respond,freshDb=false}={}){
 
 test('fresh install prepares current UX, deploys once to revision1, enables rich only',async t=>{
  const f=fixture(t);assert.equal((await f.call('prepare')).ok,true);
- assert.equal(f.calls.filter(c=>c.body?.module==='endpoints/dotUxControl'&&c.body.args.operation==='prepare_step').length,10);
+ assert.equal(f.calls.filter(c=>c.body?.module==='endpoints/dotUxControl'&&c.body.args.operation==='prepare_step').length,7);
  assert.equal((await f.call('deploy')).revision,1);
  assert.deepEqual(f.modules,sources);
  const r=await f.call('activate');assert.equal(r.ok,true,JSON.stringify(r));assert.equal(r.phase,'active');
- const flags=f.sql.prepare('SELECT * FROM telegram_ux_feature_state').get();assert.equal(flags.enabled,1);assert.equal(flags.question_admission_enabled,0);
+ const flags=f.sql.prepare('SELECT * FROM telegram_ux_feature_state').get();assert.equal(flags.enabled,1);
  assert.equal(f.calls.filter(c=>c.url.endsWith('/manage/deploy')).length,1);
  assert.equal(f.calls.filter(c=>c.body?.args?.operation==='activate_rich_only').length,1);
  assert.equal((await f.call('activate')).replayed,true);assert.equal(f.calls.filter(c=>c.body?.args?.operation==='activate_rich_only').length,1);
@@ -99,13 +99,12 @@ test('unknown rich activation outcome is never repeated or reconciled from a fla
 test('prepare refuses nonempty projects before any native schema change',async t=>{
  const f=fixture(t);f.setProject(1,sources);const r=await f.call('prepare');assert.equal(r.ok,false);assert.equal(f.calls.filter(c=>c.init.method==='POST').length,0);
 });
-test('foreign owner, changed credentials and local questions fail before networking',async t=>{
+test('foreign owner and changed credentials fail before networking',async t=>{
  for(const extra of [{userId:'other'},{token:'app123:changed'}]){const f=fixture(t);assert.equal((await f.call('prepare',extra)).ok,false);assert.equal(f.calls.length,0);}
- const f=fixture(t);f.sql.prepare("INSERT INTO telegram_ux_feature_state(singleton,user_id,enabled,question_admission_enabled) VALUES(1,'owner',0,1)").run();assert.equal((await f.call('prepare')).ok,false);assert.equal(f.calls.length,0);
 });
 test('signed Receiver UX compatibility must match binding, cutoff and versions',async t=>{
  for(const change of [{bot_id:4},{schema_version:1},{accept_after:2},{subscription_active:false}]){
-  const f=fixture(t,{respond:(url,_init,b)=>{if(url.endsWith('/bridge/serverless/ux-ready')){const raw=JSON.stringify({v:2,ready:false,bot_id:9001,chat_id:101,sender_id:101,accept_after:Math.floor(Date.now()/1000)-5,relay_enabled:true,subscription_active:true,choice_registration_active:false,schema_version:2,catalog_version:2,relay_version:2,receipt_version:2,nonce:b.nonce,...change});return new Response(raw,{headers:{'X-Dot-Serverless-Ux-Readiness':createHmac('sha256',secret).update('dot-serverless-ux-readiness-v2.'+raw).digest('hex')}});}}});assert.equal((await f.call('prepare')).ok,false);assert.equal(f.calls.some(c=>c.body?.args?.operation==='prepare_step'),false);
+  const f=fixture(t,{respond:(url,_init,b)=>{if(url.endsWith('/bridge/serverless/ux-ready')){const raw=JSON.stringify({v:2,ready:true,bot_id:9001,chat_id:101,sender_id:101,accept_after:Math.floor(Date.now()/1000)-5,relay_enabled:true,subscription_active:true,schema_version:2,catalog_version:2,relay_version:2,receipt_version:2,nonce:b.nonce,...change});return new Response(raw,{headers:{'X-Dot-Serverless-Ux-Readiness':createHmac('sha256',secret).update('dot-serverless-ux-readiness-v2.'+raw).digest('hex')}});}}});assert.equal((await f.call('prepare')).ok,false);assert.equal(f.calls.some(c=>c.body?.args?.operation==='prepare_step'),false);
  }
 });
 test('uncertain deployment reconciles only exact source readback without resending',async t=>{
@@ -123,7 +122,7 @@ test('fresh prepare and activate execute real fixed native schemas and rich-only
   const cache=new Map([['sdk',sdk]]);const load=key=>{if(cache.has(key))return cache.get(key);assert.equal(typeof body.sources[key],'string',key);const m=new vm.SourceTextModule(body.sources[key],{context,identifier:key});cache.set(key,m);return m;};
   const entry=load(body.module);await entry.link((specifier,ref)=>specifier==='sdk'?sdk:load(new URL(specifier,'file:///'+ref.identifier+'.js').pathname.slice(1,-3)));await entry.evaluate();return envelope({result:await entry.namespace.default(body.args,body.ctx)});
  }});
- assert.equal((await f.call('prepare')).ok,true);assert.equal(sql.prepare('SELECT enabled FROM dot_bridge_ux_config').get().enabled,0);assert.equal((await f.call('deploy')).ok,true);const r=await f.call('activate');assert.equal(r.ok,true,JSON.stringify(r));const row=sql.prepare('SELECT * FROM dot_bridge_ux_config').get();assert.equal(row.enabled,1);assert.equal(row.question_admission_enabled,0);assert.equal(row.chat_id,101);assert.equal(calls.includes('endpoints/dotInitialize'),true);assert.equal((await f.call('pause')).ok,true);assert.equal((await f.call('resume')).ok,true);
+ assert.equal((await f.call('prepare')).ok,true);assert.equal(sql.prepare('SELECT enabled FROM dot_bridge_ux_config').get().enabled,0);assert.equal((await f.call('deploy')).ok,true);const r=await f.call('activate');assert.equal(r.ok,true,JSON.stringify(r));const row=sql.prepare('SELECT * FROM dot_bridge_ux_config').get();assert.equal(row.enabled,1);assert.equal(row.chat_id,101);assert.equal(calls.includes('endpoints/dotInitialize'),true);assert.equal((await f.call('pause')).ok,true);assert.equal((await f.call('resume')).ok,true);
 });
 test('fresh deployment cannot bless an unexpected revision even with matching source bytes',async t=>{
  const f=fixture(t,{respond:(url,_i,b,state)=>{if(url.endsWith('/manage/deploy')){state.revision=2;state.modules=b.changed_sources;return envelope({revision:2});}}});await f.call('prepare');assert.equal((await f.call('deploy')).ok,false);assert.equal((await f.call('deploy')).ok,false);assert.equal(f.calls.filter(c=>c.url.endsWith('/manage/deploy')).length,1);
@@ -149,7 +148,7 @@ test('public tools bootstrap an empty Sender DB, bind owner, verify credential, 
  const verified=await call('telegram_serverless_maintenance',{operation:'inspect_runtime'});assert.equal(verified.ok,true,JSON.stringify(verified));assert.equal(verified.verification_cached,true);
  const row=f.sql.prepare('SELECT * FROM telegram_serverless_verification').get();assert.equal(row.state,'verified');assert.equal(row.secret_hash,hash(token));assert.equal(row.bot_id,9001);
  const prepared=await call('telegram_serverless_native_migration',{operation:'prepare'});assert.equal(prepared.ok,true,JSON.stringify(prepared));assert.equal(prepared.phase,'prepared');assert.equal(f.sql.prepare('SELECT mode FROM telegram_serverless_route_state').get().mode,'active');assert.equal(f.sql.prepare('SELECT enabled FROM telegram_ux_feature_state').get().enabled,0);
- assert.equal(nativeSql.prepare('SELECT enabled,question_admission_enabled FROM dot_bridge_ux_config').get().enabled,0);
+ assert.equal(nativeSql.prepare('SELECT enabled FROM dot_bridge_ux_config').get().enabled,0);
  assert.equal(nativeSql.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table' AND name IN ('dot_bridge_delivery','dot_bridge_rejections')").get().n,2);
  assert.equal(botCalls.includes('sendMessage'),false);
 });
@@ -164,8 +163,8 @@ test('delivery drain exposes bounded bootstrap progress and stays fenced after a
  uncertain=true;assert.equal((await f.call('drain')).ok,false);const at=f.calls.length;assert.equal((await f.call('pause')).ok,false);assert.equal(f.calls.length,at);
 });
 test('paused delivery cannot resume with foreign native binding, questions ON or rich OFF',async t=>{
- for(const bad of [{chat_id:102},{sender_id:102},{bot_id:9002},{enabled:false},{question_admission_enabled:true},{relay_enabled:true}]){
-  let corrupt=false;const f=fixture(t,{respond:(_u,_i,b)=>{if(corrupt&&b?.module==='endpoints/dotDeliveryControl')return envelope({result:{ok:true,version:1,prepared:true,bot_id:9001,chat_id:101,sender_id:101,enabled:true,question_admission_enabled:false,relay_enabled:false,...bad}});}});
+ for(const bad of [{chat_id:102},{sender_id:102},{bot_id:9002},{enabled:false},{relay_enabled:true}]){
+  let corrupt=false;const f=fixture(t,{respond:(_u,_i,b)=>{if(corrupt&&b?.module==='endpoints/dotDeliveryControl')return envelope({result:{ok:true,version:1,prepared:true,bot_id:9001,chat_id:101,sender_id:101,enabled:true,relay_enabled:false,...bad}});}});
   await f.call('prepare');await f.call('deploy');await f.call('activate');assert.equal((await f.call('pause')).ok,true);corrupt=true;const n=f.calls.length;
   assert.equal((await f.call('resume')).ok,false);assert.equal(f.calls.slice(n).some(c=>c.body?.module==='endpoints/dotRelay'&&c.body.args.operation==='enable'),false);
  }

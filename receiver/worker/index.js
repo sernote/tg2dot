@@ -1,10 +1,9 @@
 import { handleDeliveryStatus, persistRelayProof } from './lib/delivery-status.mjs';
 export { handleDeliveryStatus } from './lib/delivery-status.mjs';
-import {deliverChoiceUpdate,readBridgeChoice} from './lib/choice-events.mjs';
-import { relayPayloadSha256 } from './lib/ux-contract.mjs';
+import { relayPayloadSha256 } from '../../shared/ux-contract.mjs';
 import { messageAttachment } from './lib/message-attachments.mjs';
 import { messageContext, messageContextV2 } from './lib/message-context.mjs';
-import { eventLifecycle, armReceiver, deliverTextUpdate, readBridgeMessage, bridgeInstallState, bridgeReadiness, bridgeStatus, publicFetchConfirmed, normalizeWebhookSecret, validWebhookSecret, validEventId, choiceRegistrationActive, eventDelivery } from './lib/callback.mjs';
+import { eventLifecycle, armReceiver, deliverTextUpdate, readBridgeMessage, bridgeInstallState, bridgeReadiness, bridgeStatus, publicFetchConfirmed, normalizeWebhookSecret, validWebhookSecret, validEventId, eventDelivery } from './lib/callback.mjs';
 import { handleServerlessRelay, handleServerlessProbe } from './lib/serverless-relay.mjs';
 import { Buffer } from 'node:buffer';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
@@ -92,8 +91,7 @@ export async function handleMcp(request, env, { bootstrapSha256 = RECEIVER_BOOTS
     switch (name) {
       case 'bootstrap_receiver_owner': valid = count === 1 && typeof args.nonce === 'string' && /^[a-f0-9]{64}$/.test(args.nonce); break;
       case 'arm_receiver': valid = count === 1 && args.activate_approved === true; break;
-      case 'read_bridge_message':
-      case 'read_bridge_choice': valid = count === 1 && validEventId(args.event_id); break;
+      case 'read_bridge_message': valid = count === 1 && validEventId(args.event_id); break;
       default: valid = count === 0;
     }
     if (!valid) return rpcError(body.id, -32602, 'Invalid tool arguments', 400);
@@ -113,11 +111,11 @@ export async function handleMcp(request, env, { bootstrapSha256 = RECEIVER_BOOTS
     const ownerEnd=clockSample(()=>timingClock.monotonicNow());
     if (owner?.user_id !== userId || owner.bootstrap_sealed !== 1) return rpcError(body.id, -32003, 'Receiver owner authorization required', 403);
     const context = { ...events, db: env.DB, userId, webhookSecret: env.TELEGRAM_WEBHOOK_SECRET };
-    if (body.method === 'tools/call' && name === 'receiver_status') return ok(toolResult({ owner_bound: true, bootstrap_sealed: true, intake_enabled: TELEGRAM_INTAKE_ENABLED, public_bootstrap_disabled: true, callback_delivery_enabled: publicFetchConfirmed(), webhook_secret_configured: validWebhookSecret(env.TELEGRAM_WEBHOOK_SECRET), ...await bridgeStatus(context), choice_event_discoverable:false }));
+    if (body.method === 'tools/call' && name === 'receiver_status') return ok(toolResult({ owner_bound: true, bootstrap_sealed: true, intake_enabled: TELEGRAM_INTAKE_ENABLED, public_bootstrap_disabled: true, callback_delivery_enabled: publicFetchConfirmed(), webhook_secret_configured: validWebhookSecret(env.TELEGRAM_WEBHOOK_SECRET), ...await bridgeStatus(context) }));
     if (body.method === 'tools/call' && name === 'arm_receiver') return ok(toolResult(await armReceiver(args, context)));
-    if (body.method === 'tools/call' && ['read_bridge_message','read_bridge_choice'].includes(name)) {
+    if (body.method === 'tools/call' && name === 'read_bridge_message') {
       const readStart=clockSample(()=>timingClock.monotonicNow());
-      const value=await (name==='read_bridge_message'?readBridgeMessage(args,context):readBridgeChoice(args,context));
+      const value=await readBridgeMessage(args,context);
       const readEnd=clockSample(()=>timingClock.monotonicNow());
       const timing=value.ok===true?readInvocationTiming(entryWall,entry,ownerStart,ownerEnd,readStart,readEnd):null;
       return ok(toolResult(timing?{...value,mcp_timing:timing}:value));
@@ -189,10 +187,6 @@ export async function acceptServerlessUpdate(request, env, events = {}) {
     const owner = await ownerRow(env);
     if (owner?.bootstrap_sealed !== 1) return { status: 503 };
     const terminal=async rejection=>{const ctx=eventDelivery.context({...events,db:env.DB,userId:owner.user_id});try{await eventDelivery.withLock(ctx,async()=>{await eventDelivery.checkOwner(ctx);await persistRelayProof(ctx,eventDelivery.fencedWrite,relayProof,rejection);});return {status:422,rejection};}catch{return {status:503};}};
-    if(verifiedRelay?.choice) {
-      const outcome=await deliverChoiceUpdate(verifiedRelay,{...events,db:env.DB,userId:owner.user_id,webhookSecret:normalizeWebhookSecret(env.TELEGRAM_WEBHOOK_SECRET),relayProof});
-      return outcome.status===409 && outcome.code==='update_identity_conflict'?terminal('payload_conflict'):outcome;
-    }
     if (!bridgeMessage(update)) {
       const m = fixedOwnerMessage(update);
       const oversized = m && ((typeof m.text === 'string' && m.text.length > 16384) || (typeof m.caption === 'string' && m.caption.length > 1024));
@@ -256,16 +250,14 @@ export async function handleServerlessReady(request, env, { publicMode = false, 
 }
 // Fixed schema inspection only: no request fields select tables, SQL or versions.
 // Column order, affinity, nullability, defaults and primary-key positions match
-// the existing v1 migrations plus the additive native-UX and choice lifecycle tables.
+// the message subscription and verified native event metadata.
 const UX_READY_SCHEMA = {
   receiver_owner: [['singleton','INTEGER',1,null,1],['user_id','TEXT',1,null,0],['bound_at','INTEGER',1,null,0],['bootstrap_sealed','INTEGER',1,null,0]],
   receiver_control: [['singleton','INTEGER',1,null,1],['user_id','TEXT',1,null,0],['accept_after','INTEGER',1,null,0],['armed_at','INTEGER',1,null,0]],
   receiver_subscription: [['singleton','INTEGER',1,null,1],['user_id','TEXT',1,null,0],['id','TEXT',1,null,0],['url','TEXT',0,null,0],['secret','TEXT',0,null,0],['previous_secret','TEXT',0,null,0],['previous_until','INTEGER',0,null,0],['state','TEXT',1,null,0],['verification_window_started_at','INTEGER',1,null,0],['expires_at','INTEGER',1,null,0],['verified_at','INTEGER',0,null,0],['verification_attempts','INTEGER',1,null,0]],
-  receiver_choice_subscription: [['id','TEXT',1,null,1],['user_id','TEXT',1,null,0],['message_subscription_id','TEXT',1,null,0],['url','TEXT',1,null,0],['secret','TEXT',0,null,0],['previous_secret','TEXT',0,null,0],['previous_until','INTEGER',0,null,0],['state','TEXT',1,null,0],['verification_window_started_at','INTEGER',1,null,0],['expires_at','INTEGER',1,null,0],['verified_at','INTEGER',0,null,0],['verification_attempts','INTEGER',1,null,0]],
   receiver_lease: [['singleton','INTEGER',1,null,1],['holder','TEXT',1,null,0],['expires_at','INTEGER',1,null,0]],
   telegram_updates: [['update_id','INTEGER',1,null,1],['bot_id','INTEGER',1,null,0],['chat_id','INTEGER',1,null,0],['sender_id','INTEGER',1,null,0],['message_id','INTEGER',1,null,0],['message_date','INTEGER',1,null,0],['received_at','INTEGER',1,null,0],['kind','TEXT',1,null,0],['text','TEXT',1,null,0],['state','TEXT',1,null,0],['user_id','TEXT',0,null,0],['subscription_id','TEXT',0,null,0],['event_id','TEXT',0,null,0],['envelope','TEXT',0,null,0],['attempts','INTEGER',1,'0',0],['next_attempt_at','INTEGER',0,null,0],['result_code','TEXT',0,null,0],['http_status','INTEGER',0,null,0],['context_json','TEXT',1,"'{}'",0],['attachments_json','TEXT',1,"'[]'",0],['callback_attempt_started_at_ms','INTEGER',0,null,0],['callback_response_at_ms','INTEGER',0,null,0],['first_callback_accepted_at_ms','INTEGER',0,null,0]],
-  telegram_ux_event_metadata: [['update_id','INTEGER',1,null,1],['route_json','TEXT',1,null,0],['source_json','TEXT',1,null,0],['choice_json','TEXT',0,null,0]],
-  telegram_ux_event_registrations: [['subscription_id','TEXT',1,null,1],['event_name','TEXT',1,null,2],['state','TEXT',1,"'disabled'",0],['version','INTEGER',1,'2',0]],
+  telegram_ux_event_metadata: [['update_id','INTEGER',1,null,1],['route_json','TEXT',1,null,0],['source_json','TEXT',1,null,0]],
 };
 async function uxReadySchemaCompatible(db) {
   for (const [table, expected] of Object.entries(UX_READY_SCHEMA)) {
@@ -293,24 +285,17 @@ export async function handleServerlessUxReady(request, env, { publicMode = false
     const args = await boundedJson(request, 1024);
     if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length !== 1 || typeof args.nonce !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(args.nonce)) return unavailable(400);
     if (!await uxReadySchemaCompatible(env.DB) || !publicFetchConfirmed()) return unavailable(503);
-    // One read snapshots the sealed owner, original message subscription, cutoff
-    // and independent choice lifecycle bound to that exact subscription/URL. No state writes
-    // or callback delivery occur; this attests local readiness, not agent wake.
-    const choiceColumns = ['id','user_id','message_subscription_id','url','secret','state','expires_at','verified_at'];
-    const state = await env.DB.prepare(`SELECT c.accept_after,s.user_id,s.id,s.url,s.secret,s.state,s.expires_at,s.verified_at,
-      ${choiceColumns.map(key => `r.${key} AS choice_${key}`).join(',')} FROM receiver_owner o
+    const state = await env.DB.prepare(`SELECT c.accept_after,s.user_id,s.id,s.url,s.secret,s.state,s.expires_at,s.verified_at FROM receiver_owner o
       JOIN receiver_control c ON c.singleton=1 AND c.user_id=o.user_id
       JOIN receiver_subscription s ON s.singleton=1 AND s.user_id=o.user_id
-      LEFT JOIN receiver_choice_subscription r ON r.user_id=s.user_id AND r.message_subscription_id=s.id AND r.url=s.url
       WHERE o.singleton=1 AND o.bootstrap_sealed=1 AND o.user_id<>''`).first();
     const now = (events.now ?? Date.now)();
     if (!state || state.state !== 'active' || !state.id || !state.url || !state.secret
       || !Number.isSafeInteger(state.expires_at) || state.expires_at <= now
       || !Number.isSafeInteger(state.verified_at) || state.verified_at <= 0 || state.verified_at > now
       || !Number.isSafeInteger(state.accept_after) || state.accept_after <= 0) return unavailable(503);
-    const choiceActive = choiceRegistrationActive(Object.fromEntries(choiceColumns.map(key => [key,state['choice_'+key]])),state,state.user_id,now);
-    const body = JSON.stringify({ v: 2, ready: choiceActive, bot_id: BINDING.botId, chat_id: BINDING.chatId, sender_id: BINDING.senderId,
-      accept_after: state.accept_after, relay_enabled: true, subscription_active: true, choice_registration_active: choiceActive,
+    const body = JSON.stringify({ v: 2, ready: true, bot_id: BINDING.botId, chat_id: BINDING.chatId, sender_id: BINDING.senderId,
+      accept_after: state.accept_after, relay_enabled: true, subscription_active: true,
       schema_version: 2, catalog_version: 2, relay_version: 2, receipt_version: 2, nonce: args.nonce });
     return new Response(body, { headers: { ...headers,
       'X-Dot-Serverless-Ux-Readiness': createHmac('sha256', secret).update('dot-serverless-ux-readiness-v2.' + body).digest('hex') } });

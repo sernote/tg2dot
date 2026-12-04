@@ -106,7 +106,7 @@ for component in ('sender', 'receiver'):
 for path in reviewed.glob('*.json'):
     data = json.loads(path.read_text())
     old = state['original_pins'][path.name]
-    sources = [(name, (sender / 'serverless/tgcloud' / (name + '.js')).read_text()) for name in data['modules']]
+    sources = [(name, ((ROOT / 'shared/ux-contract.mjs') if name == 'lib/ux-contract' else (sender / 'serverless/tgcloud' / (name + '.js'))).read_text()) for name in data['modules']]
     digest = hashlib.sha256(json.dumps(sorted(sources), separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
     data['source_sha256'] = digest
     write_atomic(path, json.dumps(data, ensure_ascii=False, separators=(',', ':')) + '\n')

@@ -181,9 +181,9 @@ test('UX source snapshot accepts only the exact canonical third module, while v1
 });
 
 
-test('current rich UX snapshot requires exact closed nine-module reviewed set, never optional-module unions',async t=>{
+test('current rich UX snapshot requires exact closed eight-module reviewed set, never optional-module unions',async t=>{
  const {runtimeSources}=await import('../lib/serverless-runtime-bundle.mjs');
- assert.equal(Object.keys(runtimeSources).length,9);
+ assert.equal(Object.keys(runtimeSources).length,8);
  assert.equal(typeof runtimeSources['lib/ux-rich'],'string');
  const f=fixture(t);assert.equal((await f.call('reply',{text:'Hello'},{sources:runtimeSources})).result.status,'sent');
  for(const snapshot of [
@@ -193,12 +193,4 @@ test('current rich UX snapshot requires exact closed nine-module reviewed set, n
  ]) {
    const g=fixture(t);assert.equal((await g.call('reply',{text:'Hello'},{sources:snapshot})).result.code,'serverless_runtime_bundle_unavailable');assert.equal(g.calls.length,0);
  }
-});
-
-test('question adapter projects shared guidance before immutable hash, passes native question, and replays locally',async t=>{
- const {runtimeSources}=await import('../lib/serverless-runtime-bundle.mjs');const {compilePayload}=await import('../serverless/tgcloud/lib/ux-contract.js');
- const f=fixture(t,async body=>{if(body.args.operation==='resolve_ux_payload'){const a=body.args.args;const payload={v:2,operation:'reply',request_key:'9001:5',route:{kind:'legacy_general'},reply_message_id:4,content:a.content,question:a.question};const compiled=await compilePayload(payload);return response({ok:true,payload,payload_sha256:compiled.payload_sha256});}return response(sent());});
- f.sql.exec("UPDATE telegram_ux_feature_state SET enabled=1,question_admission_enabled=1");if(!f.sql.prepare('SELECT * FROM telegram_ux_feature_state').get())f.sql.prepare("INSERT INTO telegram_ux_feature_state(singleton,user_id,enabled,question_admission_enabled) VALUES(1,'owner',1,1)").run();
- const args={content:{kind:'plain',text:'Choose'},question:{question_key:'q',options:[{option_id:'yes',label:'Yes'}],expires_in_seconds:30}};
- const first=await f.call('reply',args,{sources:runtimeSources});assert.equal(first.result.status,'sent',JSON.stringify(first));assert.equal((await f.call('reply',args,{sources:runtimeSources})).result.replayed,true);assert.deepEqual(f.calls.map(c=>c.body.args.operation),['resolve_ux_payload','reply']);const wire=f.calls[1].body.args.args.payload;assert.match(wire.content.text,/Buttons are optional/);assert.deepEqual(wire.question,args.question);assert.equal(f.sql.prepare('SELECT payload_sha256 FROM telegram_ux_attempt_metadata').get().payload_sha256,(await compilePayload(wire)).payload_sha256);
 });

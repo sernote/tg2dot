@@ -14,7 +14,7 @@ const UX_INSERT="INSERT OR IGNORE INTO dot_bridge_attempts (attempt_key,kind,own
 const UPDATE='UPDATE dot_bridge_attempts SET state=:p0,telegram_message_id=:p1,result_code=:p2,telegram_http_status=:p3,rejection_reason=:p4 WHERE attempt_key=:p5';
 function fixture(t,options={}){
  const sql=new DatabaseSync(':memory:');t.after(()=>sql.close());for(const table of SCHEMA)sql.exec(table.sql);sql.prepare('INSERT INTO dot_bridge_config VALUES(1,?,?,?,?,1)').run('owner-a',90001,10001,10001);
- if(options.ux){for(const table of UX_SCHEMA)sql.exec(table.sql);sql.exec("INSERT INTO dot_bridge_ux_config VALUES(1,'owner-a',90001,10001,10001,0,NULL,0)");}
+ if(options.ux){for(const table of UX_SCHEMA)sql.exec(table.sql);sql.exec("INSERT INTO dot_bridge_ux_config VALUES(1,'owner-a',90001,10001,10001,0,NULL)");}
  const untouched=()=>JSON.stringify(Object.fromEntries(SCHEMA.filter(x=>x.name!=='dot_bridge_attempts').map(x=>[x.name,sql.prepare('SELECT * FROM '+x.name).all()]))),before=untouched();
  const writes=[],apiCalls=[];
  const db={async get(q,p={}){return sql.prepare(q).get(p)??null;},async run(q,p){assert.ok(q===INSERT||q===UX_INSERT||q===UPDATE);writes.push({q,p});assert.equal(q!==UPDATE?p[':p0']:p[':p5'],KEY);if(q===INSERT&&options.failInsert)throw Error(options.message??'SQLITE_CONSTRAINT secret');if(q===UPDATE&&options.failUpdate)throw Error('database is locked secret');const r=sql.prepare(q).run(p);return {rowsAffected:Number(r.changes),lastInsertRowid:Number(r.lastInsertRowid),rows:[]};}};
@@ -22,7 +22,7 @@ function fixture(t,options={}){
  const api=new Proxy({}, {get(_target,key){assert.equal(key,'getMe','real outbound API must never even be selected');return async()=>{apiCalls.push(key);return {id:90001,is_bot:true};};}});
  const context=vm.createContext(options.deferCrypto?{}:{crypto:webcrypto});const sdk=new vm.SyntheticModule(['db','api','BotApiError'],function(){this.setExport('db',db);this.setExport('api',api);this.setExport('BotApiError',BotApiError);},{context,identifier:'sdk'}),cache=new Map([['sdk',sdk]]);
  const load=async name=>{if(cache.has(name))return cache.get(name);const m=new vm.SourceTextModule(readFileSync(new URL(name+'.js',ROOT),'utf8'),{context,identifier:name});cache.set(name,m);return m;};
- const evaluate=async()=>{const m=await load('endpoints/dotReservationDiagnostic');if(m.status==='unlinked')await m.link((s,from)=>{assert.ok(['sdk','./ux-contract.js','./ux-rich.js','./ux-questions.js','./ux-topics.js','./ux-schema.js','./ux-status.js','./schema-init.js'].includes(s)||s==='../lib/dotBridge.js'||s==='./dotBridge.js');return load(s==='sdk'?'sdk':new URL(s,'file:///'+from.identifier+'.js').pathname.slice(1,-3));});if(m.status!=='evaluated')await m.evaluate();return m.namespace.default;};
+ const evaluate=async()=>{const m=await load('endpoints/dotReservationDiagnostic');if(m.status==='unlinked')await m.link((s,from)=>{assert.ok(['sdk','./ux-contract.js','./ux-rich.js','./ux-topics.js','./ux-schema.js','./ux-status.js','./schema-init.js'].includes(s)||s==='../lib/dotBridge.js'||s==='./dotBridge.js');return load(s==='sdk'?'sdk':new URL(s,'file:///'+from.identifier+'.js').pathname.slice(1,-3));});if(m.status!=='evaluated')await m.evaluate();return m.namespace.default;};
  const call=async(input={},ctx=CONTEXT)=>(await evaluate())(input,ctx);
  return {sql,writes,apiCalls,call,evaluate,context,unchanged:()=>assert.equal(untouched(),before)};
 }
