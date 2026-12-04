@@ -56,7 +56,7 @@ class WhisperModel:
                    '--sha256', hashlib.sha256(data).hexdigest(), '--model', str(self.model),
                    '--manifest', str(self.manifest), *extra]
         result = subprocess.run(command, capture_output=True, timeout=30,
-                                env=dict(os.environ, PYTHONPATH=str(self.root), FIXTURE_DELAY=delay))
+                                env=dict(os.environ, TMPDIR=str(self.root), PYTHONPATH=str(self.root), FIXTURE_DELAY=delay))
         return result.returncode, json.loads(result.stdout)
 
     def test_cli_success_real_decode_offline_engine_contract(self):
