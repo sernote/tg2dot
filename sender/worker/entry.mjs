@@ -1,5 +1,5 @@
 import {handleRecoveryWake} from '../lib/telegram-recovery.mjs';
-import {handleMcp,statusSnapshot} from '../lib/probe.mjs';
+import {handleMcp,statusSnapshot,failureCode} from '../lib/probe.mjs';
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
 // This worker must be deployed ONLY behind owner-private Sites authentication.
 // Sites supplies the authenticated-principal header. Never expose its origin
@@ -8,7 +8,7 @@ export default {
  async fetch(request,env) {
   const path=new URL(request.url).pathname;
   if(path==='/api/telegram-recovery')return handleRecoveryWake(request,env);
-  if(path==='/mcp') {
+  if(path==='/mcp'||path==='/mcp-admin') {
    if(request.method!=='POST')return new Response(null,{status:405,headers:{...headers,Allow:'POST'}});
    return handleMcp(request,env);
   }
@@ -17,7 +17,11 @@ export default {
    const userId=request.headers.get('oai-authenticated-user-id');
    if(!userId)return Response.json({error:'Sign in with ChatGPT first'},{status:401,headers});
    try{return Response.json(await statusSnapshot(env,userId),{headers});}
-   catch(error){const forbidden=error instanceof Error&&error.message==='owner_mismatch';return Response.json({error:forbidden?'This connector belongs to another authenticated owner':'Storage unavailable'},{status:forbidden?403:503,headers});}
+   catch(error){
+    if(error?.message==='owner_mismatch')return Response.json({error:'owner_mismatch'},{status:403,headers});
+    const code=failureCode(error);
+    return Response.json({error:code},{status:{storage_unavailable:503,upstream_timeout:504,upstream_error:502,internal_error:500}[code],headers});
+   }
   }
   if(path==='/'&&request.method==='GET') {
    if(!request.headers.get('oai-authenticated-user-id'))return new Response(null,{status:302,headers:{...headers,Location:'/signin-with-chatgpt?return_to=%2F'}});

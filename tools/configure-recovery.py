@@ -9,7 +9,8 @@ import urllib.parse
 root = pathlib.Path(__file__).resolve().parents[1]
 if len(sys.argv) != 2:
     sys.exit('Usage: python3 tools/configure-recovery.py https://<verified-private-Sender-origin>')
-if not (root / '.configured.json').exists():
+install_state = root / '.configured.json'
+if not install_state.exists() or json.loads(install_state.read_text()).get('configured') is not True:
     sys.exit('Configure the fresh installation first; recovery does not bootstrap or rebind an owner.')
 marker = root / '.recovery-configured.json'
 if marker.exists():

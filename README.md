@@ -4,7 +4,7 @@
 
 `tg2dot` связывает вашего существующего dot с вашим ботом. Сообщение приходит из проверенной Telegram-темы, dot получает его через постоянную подписку и отвечает туда же. Отдельного чатбота с новой моделью и собственным контекстом здесь нет.
 
-[Начать установку](START-HERE.md) · [Подробная настройка](docs/SETUP.md) · [Ограничения](docs/LIMITATIONS.md) · [Решение проблем](docs/TROUBLESHOOTING.md)
+[Начать установку](AGENTS.md) · [Подробная настройка](docs/SETUP.md) · [Ограничения](docs/LIMITATIONS.md) · [Решение проблем](docs/TROUBLESHOOTING.md)
 
 ## Зачем это нужно
 
@@ -50,8 +50,7 @@ dot ссылку на репозиторий или локальный checkout 
 
 ```text
 Установи мне tg2dot из этого каталога в моём аккаунте.
-Начни с START-HERE.md, затем следуй docs/SETUP.md
-и docs/AGENT-HANDOFF.md. Проверь доступность Sites/D1,
+Следуй корневому AGENTS.md. Проверь доступность Sites/D1,
 MCP Events и Telegram Serverless. Используй моего бота
 и новые ресурсы, подтверди владельца, вводи секреты
 только через защищённые настройки. Оставь Sender приватным.
@@ -64,17 +63,7 @@ MCP Events и Telegram Serverless. Используй моего бота
 или разрешения другой установки. Подробная проверка исходников и CI описаны
 в [DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
-Далее dot проходит [полную инструкцию](docs/SETUP.md):
-
-1. Создаёт ваши Sender и Receiver Sites, выполняет приватный bootstrap Sender.
-2. Проверяет Telegram-владельца по уникальной фразе и вашему подтверждению в исходном dot.
-3. Заполняет `config.local.json` проверенными несекретными IDs/URL и однократно запускает `python3 tools/configure.py config.local.json`.
-4. Защищённо настраивает секреты, закрепляет владельца Receiver, собирает и публикует оба компонента.
-5. Создаёт постоянную `telegram.message` подписку, выполняет `arm_receiver` и обязательный `telegram_activate_bridge`.
-6. Выполняет `inspect_runtime`, затем native `prepare → deploy → activate` в пустом проекте: revision 0 → новая lineage revision 1.
-7. Проверяет одно настоящее сообщение и один подтверждённый ответ в исходную тему.
-
-Это краткая карта шагов; порядок публикации, подтверждения и проверки описаны в SETUP. Существующую установку этим конфигуратором не обновляют: см. [UPGRADE.md](docs/UPGRADE.md).
+Порядок фаз и условия перехода описаны в [AGENTS.md](AGENTS.md). Для существующей установки см. [UPGRADE.md](docs/UPGRADE.md).
 
 ## Как проходит сообщение
 
@@ -134,7 +123,7 @@ Questions/buttons и `telegram.choice` намеренно выключены. �
 
 | Задача | Документ |
 |---|---|
-| Передать пакет своему dot | [START-HERE.md](START-HERE.md) |
+| Передать пакет своему dot | [AGENTS.md](AGENTS.md) |
 | Выполнить новую установку | [SETUP.md](docs/SETUP.md) |
 | Задать правила постоянной обработки | [AGENT-HANDOFF.md](docs/AGENT-HANDOFF.md) |
 | Разобраться в компонентах | [ARCHITECTURE.md](docs/ARCHITECTURE.md) |

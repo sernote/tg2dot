@@ -1,14 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { Miniflare } from 'miniflare';
 
 test('actual Worker and D1 runtime verify, arm, accept, read and sign readiness with all outbound traffic intercepted', async () => {
   const shared = 'fixture_only_receiver_shared_secret_abcdefghijklmnopqrstuvwxyz';
   const signing = 'whsec_' + Buffer.alloc(32, 17).toString('base64');
   const messageId = 'sub_2b9ca2b4f277f39f993d90113c7be324e24c6b39970e8c815b24c02bcf8fc738';
-  const source = readFileSync(new URL('../worker/index.js', import.meta.url), 'utf8');
+  const bootstrapNonce = 'c3'.repeat(32);
+  const pin = createHash('sha256').update(bootstrapNonce).digest('hex');
+  const source = readFileSync(new URL('../worker/index.js', import.meta.url), 'utf8')
+    .replace(/^const RECEIVER_BOOTSTRAP_SHA256 = '[a-f0-9]*';$/m, "const RECEIVER_BOOTSTRAP_SHA256 = '" + pin + "';");
   const entry = readFileSync(new URL('../worker/entry.js', import.meta.url), 'utf8');
   const callback = readFileSync(new URL('../worker/lib/callback.mjs', import.meta.url), 'utf8');
   const deliveries = [], callbacks = [];
@@ -18,11 +21,30 @@ test('actual Worker and D1 runtime verify, arm, accept, read and sign readiness 
   try {
     const db = await mf.getD1Database('DB');
     for (const file of readdirSync(new URL('../drizzle/', import.meta.url)).filter(f => f.endsWith('.sql')).sort()) for (const query of readFileSync(new URL('../drizzle/' + file, import.meta.url), 'utf8').split('--> statement-breakpoint').filter(q => q.trim())) await db.prepare(query.trim()).run();
-    await db.prepare('INSERT INTO receiver_owner VALUES (1,?,?,1)').bind('owner-runtime', Math.floor(Date.now() / 1000)).run();
-    assert.ok((await call('tools/call', { name: 'bootstrap_receiver_owner', arguments: {} })).error);
+    const installNonce = 'bc'.repeat(32);
+    const readInstallState = (secret = shared) => mf.dispatchFetch('http://worker.test/bridge/install-state', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': secret },
+      body: JSON.stringify({ nonce: installNonce }),
+    });
+    const expectState = async state => {
+      const response = await readInstallState();
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { nonce: installNonce, state });
+      assert.equal(response.headers.get('X-Dot-Install-State'), createHmac('sha256', shared)
+        .update('dot-install-state-v1.' + installNonce + '.' + state).digest('hex'));
+    };
+    assert.equal((await readInstallState()).status, 503);
+    assert.equal((await readInstallState('wrong')).status, 403);
+    const claim = () => call('tools/call', { name: 'bootstrap_receiver_owner', arguments: { nonce: bootstrapNonce } });
+    assert.equal((await claim()).result.structuredContent.bootstrap_sealed, true);
+    assert.ok((await claim()).error);
+    assert.ok(!(await call('tools/list', {})).result.tools.some(t => t.name === 'bootstrap_receiver_owner'));
+    await expectState('subscription_missing');
     const subscription = await call('events/subscribe', { name: 'telegram.message', arguments: {}, delivery: { mode: 'webhook', url: 'https://callback.example.com/receiver', secret: signing } });
     assert.equal(subscription.result?.id,messageId,JSON.stringify(subscription));
+    await expectState('not_armed');
     assert.equal((await call('tools/call', { name: 'arm_receiver', arguments: { activate_approved: true } })).result.structuredContent.armed, true);
+    await expectState('ready');
     const update = { update_id: 1, message: { message_id: 2, date: Math.floor(Date.now() / 1000), from: { id: 100000001, is_bot: false }, chat: { id: 100000001, type: 'private' }, text: 'Runtime fixture text' } };
     const headers = { 'content-type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': shared };
     const intake = await mf.dispatchFetch('http://worker.test/telegram/webhook', { method: 'POST', headers, body: JSON.stringify(update) }); assert.equal(intake.status, 200); assert.equal(deliveries.length, 1);

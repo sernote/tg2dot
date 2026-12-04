@@ -43,7 +43,7 @@ test('existing notification tool bootstraps fixed runtime, sends once and keeps 
  assert.equal(f.native.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table' AND name LIKE 'dot_bridge_%'").get().n,4);
 });
 test('existing receipt tools run draft, final and completion in native runtime without legacy sends',async t=>{
- const f=fixture(t),receipt=f.receipt(100);assert.equal((await f.call('telegram_begin_response',{receipt,text:'Working'})).ok,true);assert.equal((await f.call('telegram_keep_response_active',{receipt})).replayed,true);assert.equal((await f.call('telegram_reply_to_bridge',{receipt,text:'Answer'})).status,'sent');assert.equal((await f.call('telegram_complete_bridge_request',{receipt,text:'Complete'})).status,'sent');assert.equal((await f.call('telegram_reply_to_bridge',{receipt,text:'Answer'})).replayed,true);assert.equal(f.calls.filter(c=>c.method==='sendMessage').length,1);assert.equal(f.calls.filter(c=>c.method==='editMessageText').length,1);assert.equal(f.legacyCalls.length,0);
+ const f=fixture(t),receipt=f.receipt(100);assert.equal((await f.call('telegram_response_status',{action:'begin',receipt,text:'Working'})).ok,true);assert.equal((await f.call('telegram_response_status',{action:'keep',receipt})).replayed,true);assert.equal((await f.call('telegram_reply_to_bridge',{receipt,text:'Answer'})).status,'sent');assert.equal((await f.call('telegram_complete_bridge_request',{receipt,text:'Complete'})).status,'sent');assert.equal((await f.call('telegram_reply_to_bridge',{receipt,text:'Answer'})).replayed,true);assert.equal(f.calls.filter(c=>c.method==='sendMessage').length,1);assert.equal(f.calls.filter(c=>c.method==='editMessageText').length,1);assert.equal(f.legacyCalls.length,0);
 });
 test('lost send response reconciles only status, then rollback never routes owned key to legacy',async t=>{
  const f=fixture(t),args={notification_key:'uncertain-route',text:'Once'};f.lose();assert.equal((await f.call('telegram_send_owner_message',args)).status,'ambiguous');assert.equal((await f.call('telegram_send_owner_message',args)).status,'sent');assert.deepEqual(f.runs.slice(-2),['notify','status']);assert.equal(f.calls.filter(c=>c.method==='sendMessage').length,1);
@@ -53,7 +53,7 @@ test('lost send response reconciles only status, then rollback never routes owne
 
 test('settled reaction rejection never blocks a normal final reply',async t=>{
  const f=fixture(t,{rejectReaction:true}),receipt=f.receipt(111);
- const begun=await f.call('telegram_begin_response',{receipt,text:'Working'});
+ const begun=await f.call('telegram_response_status',{action:'begin',receipt,text:'Working'});
  assert.equal(begun.ok,false);assert.equal(begun.read_indication,'rejected');assert.equal(begun.thinking,'sent');
  assert.equal((await f.call('telegram_reply_to_bridge',{receipt,text:'Answer despite unavailable reaction'})).status,'sent');
  assert.equal(f.calls.filter(c=>c.method==='sendMessage').length,1);assert.equal(f.legacyCalls.length,0);
@@ -76,14 +76,14 @@ test('real Sender tool → native end is exact no-send settlement; lost ACK reco
  const f=fixture(t);await f.call('telegram_send_owner_message',{notification_key:'bootstrap-status',text:'Bootstrap'});
  // Explicit test fixture initialization, not DDL from a send/status operation.
  f.native.exec(STATUS_SCHEMA.sql);
- const receipt=f.receipt(112);assert.equal((await f.call('telegram_begin_response',{receipt,text:'Checking'})).ok,true);
- const n=f.calls.length;f.lose();assert.equal((await f.call('telegram_end_response',{receipt,reason:'waiting'})).status,'ambiguous');
+ const receipt=f.receipt(112);assert.equal((await f.call('telegram_response_status',{action:'begin',receipt,text:'Checking'})).ok,true);
+ const n=f.calls.length;f.lose();assert.equal((await f.call('telegram_response_status',{action:'end',receipt,reason:'waiting'})).status,'ambiguous');
  assert.equal(f.calls.length,n);
- assert.deepEqual(await f.call('telegram_end_response',{receipt,reason:'waiting'}),{ok:true,state:'waiting',generation:1,telegram_contacted:false});
+ assert.deepEqual(await f.call('telegram_response_status',{action:'end',receipt,reason:'waiting'}),{ok:true,state:'waiting',generation:1,telegram_contacted:false});
  assert.deepEqual(f.runs.slice(-3),['begin','end','status']);assert.equal(f.calls.length,n);
  assert.equal(f.sql.prepare("SELECT state FROM telegram_serverless_transport WHERE key='event:9001:112/end'").get().state,'settled');
  assert.equal(f.sql.prepare("SELECT state FROM telegram_serverless_transport WHERE key='event:9001:112'").get().state,'owned');
- assert.equal((await f.call('telegram_keep_response_active',{receipt})).code,'response_already_finished');assert.equal(f.calls.length,n);
+ assert.equal((await f.call('telegram_response_status',{action:'keep',receipt})).code,'response_already_finished');assert.equal(f.calls.length,n);
  assert.equal((await f.call('telegram_reply_to_bridge',{receipt,text:'Final after waiting'})).status,'sent');
  assert.equal(f.legacyCalls.length,0);
 });
@@ -94,8 +94,8 @@ test('finished native state dominates end waiting after lost ACK and permits a d
  const receipt=f.receipt(113);assert.equal((await f.call('telegram_reply_to_bridge',{receipt,text:'Ready answer'})).status,'sent');
  assert.equal(f.native.prepare("SELECT state FROM dot_bridge_indications WHERE request_key='9001:113'").get().state,'finished');
  const n=f.calls.length;f.lose();
- assert.equal((await f.call('telegram_end_response',{receipt,reason:'waiting'})).status,'ambiguous');assert.equal(f.calls.length,n);
- assert.deepEqual(await f.call('telegram_end_response',{receipt,reason:'waiting'}),{ok:true,state:'finished',generation:0,telegram_contacted:false});
+ assert.equal((await f.call('telegram_response_status',{action:'end',receipt,reason:'waiting'})).status,'ambiguous');assert.equal(f.calls.length,n);
+ assert.deepEqual(await f.call('telegram_response_status',{action:'end',receipt,reason:'waiting'}),{ok:true,state:'finished',generation:0,telegram_contacted:false});
  assert.deepEqual(f.runs.slice(-3),['reply','end','status']);assert.equal(f.calls.length,n);
  assert.equal(f.sql.prepare("SELECT state FROM telegram_serverless_transport WHERE key='event:9001:113/end'").get().state,'settled');
  assert.equal(f.sql.prepare("SELECT state FROM telegram_serverless_transport WHERE key='event:9001:113'").get().state,'owned');
@@ -117,7 +117,7 @@ test('MCP native status exposes budget through sanitizer; local stage baseline c
  f.native.exec(STATUS_SCHEMA.sql);
  for(let i=0;i<5;i++){
   stages=[];measure=true;const start=performance.now();
-  const result=await f.call('telegram_begin_response',{receipt:f.receipt(810+i),text:'Synthetic work'});
+  const result=await f.call('telegram_response_status',{action:'begin',receipt:f.receipt(810+i),text:'Synthetic work'});
   const finish=performance.now();measure=false;
   assert.equal(result.ok,true);
   assert.ok(result.expires_in_ms>0&&result.expires_in_ms<=30000);
@@ -144,12 +144,12 @@ test('direct MCP begin enforces current outcome fences without a separate reques
    if(scenario==='uncertain_reply')f.lose();
    await f.call('telegram_reply_to_bridge',{receipt,text:'Synthetic final'});
   }
-  if(['waiting','finished'].includes(scenario))await f.call('telegram_end_response',{receipt,reason:scenario});
+  if(['waiting','finished'].includes(scenario))await f.call('telegram_response_status',{action:'end',receipt,reason:scenario});
   if(scenario==='local_lock')f.sql.prepare('INSERT INTO telegram_bridge_operation VALUES(?,?,?)').run('9001:902','synthetic-holder',1);
   if(scenario==='native_lock')f.native.prepare('INSERT INTO dot_bridge_operations VALUES(?,?,?)').run('9001:902','synthetic-holder',1);
-  if(scenario==='uncertain_begin'){f.lose();await f.call('telegram_begin_response',{receipt});}
+  if(scenario==='uncertain_begin'){f.lose();await f.call('telegram_response_status',{action:'begin',receipt});}
   const count=f.calls.length,runs=f.runs.length;
-  const result=await f.call('telegram_begin_response',{receipt:scenario==='tampered'?receipt.slice(0,-8)+'AAAAAAAA':receipt});
+  const result=await f.call('telegram_response_status',{action:'begin',receipt:scenario==='tampered'?receipt.slice(0,-8)+'AAAAAAAA':receipt});
   if(scenario==='fresh'){
    assert.equal(result.ok,true);assert.deepEqual(f.runs.slice(runs),['begin']);
    assert.deepEqual(f.calls.slice(count).map(x=>x.method),['getMe','setMessageReaction','sendMessageDraft']);
@@ -173,7 +173,7 @@ test('direct MCP begin validates signed source and admitted topic before effects
   f.native.prepare("INSERT INTO dot_bridge_ux_inbox(update_id,payload_json,payload_sha256,state,created_at,accepted_at) VALUES(?,?,?,'accepted',?,?)").run(912,JSON.stringify(identity),'a'.repeat(64),at*1000,at*1000);
   const receipt=f.receipt(912,{v:2,message_date:at,received_at:at,text_sha256:createHash('sha256').update(text).digest('hex'),route:scenario==='wrong_topic'?{kind:'topic',thread_id:8}:route,source:scenario==='choice'?{kind:'choice',question_id:'synthetic',answer_kind:'button'}:{kind:'message'},...(scenario==='wrong_owner'?{sender_id:102}:{})});
   const count=f.calls.length,runs=f.runs.length;
-  const result=await f.call('telegram_begin_response',{receipt,text:'Synthetic progress'});
+  const result=await f.call('telegram_response_status',{action:'begin',receipt,text:'Synthetic progress'});
   if(scenario==='valid'){
    assert.equal(result.ok,true,JSON.stringify(result));assert.deepEqual(f.runs.slice(runs),['begin']);
    assert.equal(f.calls.at(-1).args.message_thread_id,7);
@@ -192,8 +192,8 @@ test('direct MCP begin cannot overtake a final response already holding the even
  t.after(async()=>{send.resolve();await pending;});
  await arrived.promise;
  const count=f.calls.length;
- assert.equal((await f.call('telegram_begin_response',{receipt})).code,'bridge_operation_in_progress');
+ assert.equal((await f.call('telegram_response_status',{action:'begin',receipt})).code,'bridge_operation_in_progress');
  assert.equal(f.calls.length,count);send.resolve();assert.equal((await pending).status,'sent');
- assert.equal((await f.call('telegram_begin_response',{receipt})).code,'response_already_finished');
+ assert.equal((await f.call('telegram_response_status',{action:'begin',receipt})).code,'response_already_finished');
  assert.equal(f.calls.length,count);
 });

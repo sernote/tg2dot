@@ -258,6 +258,18 @@ export async function readBridgeMessage(args, dependencies) {
     return { ok: true, event_id: row.event_id, type: row.kind, text: row.text, context: storedContext, ...(ux?{route:ux.route,source:ux.source,choice:ux.choice}:{}), attachments, receipt, timing: { scope: 'receiver_delivery_and_read_handler', ...deliveryTiming(row), read_started_at_ms: readStarted, read_finished_at_ms: ctx.now() } };
   } catch (e) { return { ok: false, code: reason(e) }; }
 }
+export async function bridgeInstallState(dependencies) {
+  const ctx = context(dependencies);
+  if (!publicFetchConfirmed()) return 'callback_transport_unavailable';
+  try {
+    await activeSubscription(ctx);
+  } catch (error) {
+    if (error instanceof EventError && ['subscription_expired', 'subscription_inactive'].includes(error.reason)) return 'subscription_missing';
+    throw error;
+  }
+  return await controlFor(ctx) ? 'ready' : 'not_armed';
+}
+
 export async function bridgeReadiness(args, dependencies) {
   const ctx = context(dependencies);
   try {

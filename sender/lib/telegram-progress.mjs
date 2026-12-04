@@ -79,7 +79,7 @@ export async function runProgressTool(name, args, ctx) {
   const kind=args.kind??prior?.kind??'draft';
   if(kind==='typing'&&Object.hasOwn(args,'text'))return {ok:false,code:'invalid_runtime_arguments',automatic_retry_allowed:false};
   const transition=event=>transitionIndication({request_key:eventKey,event,now:now(),kind},storage);
-  if(name==='telegram_end_response') {
+  if(args.action==='end') {
     if(!bounded)return {ok:false,code:'status_storage_required',automatic_retry_allowed:false};
     await current();const lease=await transition(args.reason==='finished'?'finish':'wait');
     return {ok:true,state:lease.state,generation:lease.generation,telegram_contacted:false};
@@ -87,12 +87,12 @@ export async function runProgressTool(name, args, ctx) {
   if (final) return { ok: false, code: 'response_already_finished' };
   if(kind==='typing'&&!bounded)return {ok:false,code:'status_storage_required',automatic_retry_allowed:false};
   if(prior&&prior.state!=='active')return {ok:false,code:prior.state==='expired'?'response_activity_expired':'response_already_finished'};
-  if (name === 'telegram_keep_response_active' && !progress) return { ok: false, code: 'response_not_started' };
+  if (args.action === 'keep' && !progress) return { ok: false, code: 'response_not_started' };
   if(progress&&now()>=progress.began_at+1800000) {if(bounded)await transition('refresh');return {ok:false,code:'response_activity_expired'};}
   if(prior&&now()>=prior.expires_at)await transition('refresh');
   if(prior&&prior.kind!==kind)return {ok:false,code:'indicator_kind_mismatch',automatic_retry_allowed:false};
   const budget=()=>indicationBudget(kind,progress.began_at,progress.last_draft_at,now(),prior?.expires_at);
-  if (progress && name === 'telegram_begin_response') return { ok: progress.reaction_state === 'sent' && progress.draft_state === 'sent', replayed: true, read_indication: progress.reaction_state, thinking: progress.draft_state, expires_after_seconds: indicationLifetime(kind)/1000, ...budget() };
+  if (progress && args.action === 'begin') return { ok: progress.reaction_state === 'sent' && progress.draft_state === 'sent', replayed: true, read_indication: progress.reaction_state, thinking: progress.draft_state, expires_after_seconds: indicationLifetime(kind)/1000, ...budget() };
   if (progress && progress.draft_state !== 'sent') return { ok: false, code: 'draft_outcome_uncertain', thinking: progress.draft_state === 'sending' ? 'ambiguous' : progress.draft_state, automatic_retry_allowed: false };
   const interval=indicationInterval(kind);
   if (progress && now() - progress.last_draft_at < interval) return { ok: true, replayed: true, ...budget() };
