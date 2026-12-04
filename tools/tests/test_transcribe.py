@@ -96,6 +96,6 @@ class WhisperModel:
             self.assertEqual(self.run_cli(argument, '1201')[1]['code'], 'invalid_processing_limit')
 
     def test_concurrent_job_refused(self):
-        with open(Path(tempfile.gettempdir()) / f'tg2dot-asr-{os.getuid()}.lock', 'w') as lock:
+        with open(self.root / f'tg2dot-asr-{os.getuid()}.lock', 'w') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.assertEqual(self.run_cli()[1]['code'], 'transcription_busy')
