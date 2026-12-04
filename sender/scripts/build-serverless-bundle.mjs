@@ -4,18 +4,18 @@ import assert from 'node:assert/strict';
 const read=name=>readFileSync(new URL(name==='lib/ux-contract'?'../../shared/ux-contract.mjs':'../serverless/tgcloud/'+name+'.js',import.meta.url),'utf8');
 const sourceHash=sources=>createHash('sha256').update(JSON.stringify(Object.entries(sources).sort(([a],[b])=>a<b?-1:a>b?1:0))).digest('hex');
 // Fresh-install lineage only. Changes require explicit local config/review, never live rotation.
-const reviewedHash='b1831fbcce965a9a4e4ef3cc7f0cab6b305f7290629b8ddd26c0f78dca5a0784';
+const reviewedHash='6d11adc673607775b7ec19f1e52bef96169a02bd77d29d9eb47055d47f5d336a';
 const reviewed=JSON.parse(readFileSync(new URL('../serverless/reviewed/current.json',import.meta.url),'utf8'));
-assert.equal(reviewed.lineage,'telegram-dot-fresh-v2');assert.equal(reviewed.revision,1);assert.equal(reviewed.source_sha256,reviewedHash);
+assert.equal(reviewed.lineage,'telegram-dot-workflow-v3');assert.equal(reviewed.revision,1);assert.equal(reviewed.source_sha256,reviewedHash);
 const bundleModules={
- runtimeSources:['lib/dotBridge','endpoints/dotBridge','lib/ux-rich','lib/ux-topics','lib/ux-schema','lib/ux-status','lib/schema-init'],
+ runtimeSources:['lib/dotBridge','endpoints/dotBridge','lib/ux-rich','lib/ux-topics','lib/approvals','lib/ux-schema','lib/ux-status','lib/schema-init'],
  initializeSources:['lib/schema-init','endpoints/dotInitialize'],
  enableSources:['lib/schema-init','endpoints/dotSetEnabled'],
- preflightSources:['lib/dotBridge','endpoints/dotReadOnlyPreflight','lib/ux-rich','lib/ux-topics','lib/ux-schema','lib/ux-status','lib/schema-init'],
- reservationDiagnosticSources:['lib/dotBridge','endpoints/dotBridge','endpoints/dotReservationDiagnostic','lib/ux-rich','lib/ux-topics','lib/ux-schema','lib/ux-status','lib/schema-init'],
+ preflightSources:['lib/dotBridge','endpoints/dotReadOnlyPreflight','lib/ux-rich','lib/ux-topics','lib/approvals','lib/ux-schema','lib/ux-status','lib/schema-init'],
+ reservationDiagnosticSources:['lib/dotBridge','endpoints/dotBridge','endpoints/dotReservationDiagnostic','lib/ux-rich','lib/ux-topics','lib/approvals','lib/ux-schema','lib/ux-status','lib/schema-init'],
  transportProbeSources:['endpoints/dotTransportProbe'],
- uxInitializeSources:['lib/schema-init','lib/ux-schema','lib/ux-status','endpoints/dotInitializeUx'],
- nativeSources:['lib/delivery-continuation','lib/delivery-state','lib/delivery-notice','endpoints/dotDeliveryControl','lib/ux-control','endpoints/dotUxControl','lib/ux-rich','lib/ux-topics','lib/ux-schema','lib/ux-status','endpoints/dotInitializeUx','lib/schema-init','lib/dotBridge','endpoints/dotBridge','lib/dotIngress','handlers/message','endpoints/dotIngress','lib/dotRelay','endpoints/dotRelay'],
+ uxInitializeSources:['lib/schema-init','lib/approvals','lib/ux-schema','lib/ux-status','endpoints/dotInitializeUx'],
+ nativeSources:['lib/owner-commands','lib/delivery-continuation','lib/delivery-state','lib/delivery-notice','endpoints/dotDeliveryControl','lib/ux-control','endpoints/dotUxControl','lib/ux-rich','lib/ux-topics','lib/approvals','lib/ux-schema','lib/ux-status','endpoints/dotInitializeUx','lib/schema-init','lib/dotBridge','endpoints/dotBridge','lib/dotIngress','handlers/message','handlers/callback_query','endpoints/dotIngress','lib/dotRelay','endpoints/dotRelay'],
 };
 const bundles=Object.fromEntries(Object.entries(bundleModules).map(([name,modules])=>[name,Object.fromEntries([...modules,'lib/ux-contract'].map(module=>[module,read(module)]))]));
 bundles.uxNativeSources=bundles.nativeSources; // compatibility name, never a historical snapshot

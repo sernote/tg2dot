@@ -5,11 +5,14 @@
  */
 import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {uxContextGuardSources as reviewedSources} from './serverless-runtime-bundle.mjs';
+import {nativeSourceHash} from './serverless-native-project.mjs';
 import {ensureServerlessRuntime} from './serverless-runtime-setup.mjs';
 import {uxUpgradeSenderSchemas} from './ux-upgrade-sender-schema.mjs';
 import {bridgeReceiverUrl} from './telegram-bridge-config.mjs';
 const OPERATIONS=['prepare','deploy','activate','status','pause','resume','drain'];
 const PHASES=['prepared','deploying','deployed','active','paused','uncertain'];
+import {UX_SCHEMA} from '../serverless/tgcloud/lib/ux-schema.js';
+const uxStepCount=UX_SCHEMA.length+1;
 const MODULE_KEY=/^(?:(?:handlers|endpoints)\/[A-Za-z0-9_-]+|lib\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)(?![\s\S])/;
 const REQUIRED=['endpoints/dotBridge','endpoints/dotIngress','endpoints/dotRelay','handlers/message'];
 const READY_URL=new URL('/bridge/serverless/ready',bridgeReceiverUrl).href;
@@ -30,11 +33,11 @@ export const nativeMigrationTools=[{
 export function validNativeMigrationArgs(args){return object(args)&&Object.keys(args).length===1&&OPERATIONS.includes(args.operation);}
 function sourceSnapshot(value){
  if(!object(value))reject('native_source_bundle_invalid');
- const entries=Object.entries(value).sort(([a],[b])=>a<b?-1:a>b?1:0);let total=0;
+ const entries=Object.entries(value);let total=0;
  if(!entries.length||entries.length>128)reject('native_source_bundle_invalid');
  for(const [key,source] of entries){if(key.length>512||!MODULE_KEY.test(key)||typeof source!=='string')reject('native_source_bundle_invalid');const size=Buffer.byteLength(source,'utf8');total+=size;if(size>262144||total>786432)reject('native_source_bundle_invalid');}
  if(REQUIRED.some(key=>typeof value[key]!=='string'||!value[key].trim()))reject('native_source_bundle_invalid');
- return {sources:Object.freeze(Object.fromEntries(entries)),sourceHash:hash(JSON.stringify(entries))};
+ return {sources:Object.freeze(Object.fromEntries(entries)),sourceHash:nativeSourceHash(value)};
 }
 /** Deadline includes fetching and reading, even if a fetcher ignores abort. */
 async function request(url,init,fetcher,limit=1048576,{signal,deadlineAt=Infinity,now=Date.now,timeoutMs=8000}={}){
@@ -102,7 +105,7 @@ export async function runNativeMigrationTool(args,{db,userId,token,webhookSecret
   };
   const ux=async(operation,step)=>{
    const value=(await manage('/run','POST',{module:'endpoints/dotUxControl',sources,args:{operation,...(step===undefined?{}:{step})},ctx:{contract:'dot-ux-management-v2',owner_id:userId,bot_id:binding.bot_id,chat_id:binding.chat_id,sender_id:binding.sender_id}})).result;
-   if(!object(value)||value.ok!==true||value.version!==2||['bot_id','chat_id','sender_id'].some(k=>value[k]!==binding[k])||!positive(value.accept_after)||value.relay_enabled!==true||typeof value.prepared!=='boolean'||typeof value.enabled!=='boolean'||value.topic_activation_at!==null||value.step_count!==7||!Array.isArray(value.completed_steps)||new Set(value.completed_steps).size!==value.completed_steps.length||value.completed_steps.some(n=>!Number.isInteger(n)||n<0||n>=7)||value.prepared!==(value.completed_steps.length===7))reject('native_ux_state_invalid');
+   if(!object(value)||value.ok!==true||value.version!==2||['bot_id','chat_id','sender_id'].some(k=>value[k]!==binding[k])||!positive(value.accept_after)||value.relay_enabled!==true||typeof value.prepared!=='boolean'||typeof value.enabled!=='boolean'||value.topic_activation_at!==null||value.step_count!==uxStepCount||!Array.isArray(value.completed_steps)||new Set(value.completed_steps).size!==value.completed_steps.length||value.completed_steps.some(n=>!Number.isInteger(n)||n<0||n>=uxStepCount)||value.prepared!==(value.completed_steps.length===uxStepCount))reject('native_ux_state_invalid');
    return value;
   };
   const delivery=async(operation,{fresh=false}={})=>{
@@ -170,7 +173,7 @@ export async function runNativeMigrationTool(args,{db,userId,token,webhookSecret
    const configured=await native('endpoints/dotRelay','configure',{relay_key_hex:receiver.relayKey});nativeSuccess(configured,configured.configured===true&&typeof configured.enabled==='boolean','native_relay_configuration_rejected');
    const enabled=await native('endpoints/dotRelay','enable');nativeSuccess(enabled,enabled.configured===true&&enabled.enabled===true,'native_relay_activation_rejected');
    let state=await ux('status');if(state.enabled)reject('native_ux_already_active');await uxReady(state);
-   for(let step=0;step<7;step++){state=await ux('prepare_step',step);if(!state.completed_steps.includes(step)||state.enabled)reject('native_ux_preparation_invalid');}
+   for(let step=0;step<uxStepCount;step++){state=await ux('prepare_step',step);if(!state.completed_steps.includes(step)||state.enabled)reject('native_ux_preparation_invalid');}
    if(!state.prepared)reject('native_ux_preparation_invalid');
    await delivery('prepare_fresh',{fresh:true});
    await run('INSERT OR IGNORE INTO telegram_ux_feature_state(singleton,user_id,enabled,topic_activation_at) VALUES(1,?,0,NULL)',userId);
@@ -208,7 +211,7 @@ export async function runNativeMigrationTool(args,{db,userId,token,webhookSecret
     await manage('/webhook/sync','POST',{});
    }
    const webhook=await manage('/webhook');
-   if(typeof webhook.expected?.url!=='string'||!webhook.expected.url||webhook.url!==webhook.expected.url||webhook.in_sync!==true||!Array.isArray(webhook.allowed_updates)||!((webhook.allowed_updates.length===1&&webhook.allowed_updates[0]==='message')||(webhook.allowed_updates.length===2&&webhook.allowed_updates.includes('message')&&webhook.allowed_updates.includes('callback_query'))))reject('native_webhook_verification_failed');
+   if(typeof webhook.expected?.url!=='string'||!webhook.expected.url||webhook.url!==webhook.expected.url||webhook.in_sync!==true||!Array.isArray(webhook.allowed_updates)||!((webhook.allowed_updates.length===2&&webhook.allowed_updates.includes('message')&&webhook.allowed_updates.includes('callback_query'))))reject('native_webhook_verification_failed');
    const relay=await native('endpoints/dotRelay','status');nativeSuccess(relay,relay.configured===true&&relay.enabled===true,'native_relay_activation_rejected');
    if(journal.phase==='active')return {ok:true,...info(),replayed:true};
    if(!reserved)await reserve(journal.phase,journal.result_code);await write('active');return {ok:true,...info(),...(reconciling?{reconciled:true}:{})};

@@ -31,6 +31,6 @@ Receiver MCP. Карточка платформы подтверждает де�
 - Не выводи ключи, nonce, receipts или base64 в чат и логи. Секреты платформы вводи
   только в protected settings. Fresh-install конфигуратор нельзя применять к рабочей БД.
 - Сохраняй постоянную подписку; внешний recovery worker, cron и polling в установку
-  не входят. При обработке события следуй [AGENT-HANDOFF.md](docs/AGENT-HANDOFF.md).
+  не входят. При первом событии открой указанный в `resources/list` Receiver ресурс `AGENT-HANDOFF` через `resources/read`, проверь SHA-256 UTF-8 текста и сохраняй его по digest. Обновляй при смене URI. Локальная версия для разработки — [AGENT-HANDOFF.md](docs/AGENT-HANDOFF.md).
 - Для альбома сопоставляй только уже прочитанные сообщения с одним `context.media_group_id`
   в той же проверенной теме того же владельца. У каждого элемента своя квитанция.

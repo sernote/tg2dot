@@ -9,14 +9,16 @@ import { validateReceiptV2, validateContent, canonicalJson, compilePayload } fro
 import { runtimeSources } from './serverless-runtime-bundle.mjs';
 const MODULE='endpoints/dotBridge';
 const SOURCE_KEYS=['endpoints/dotBridge','lib/dotBridge'];
-const OPERATIONS=['reply','complete','begin','keep','end','notify','status'];
-const EVENT_OPS=['reply','complete','begin','keep','end'];
-const ONCE=['reply','complete','notify'];
+import {validApprovalRequest,validActionHash} from '../serverless/tgcloud/lib/approvals.js';
+const RECEIPT_ACTIONS=['artifact','approval','consume_approval','approval_status'];
+const OPERATIONS=[...RECEIPT_ACTIONS,'reply','complete','begin','keep','end','notify','status'];
+const EVENT_OPS=[...RECEIPT_ACTIONS,'reply','complete','begin','keep','end'];
+const ONCE=['artifact','approval','reply','complete','notify'];
 const SETTLED_STATES=new Set(['sent','settled','not_attempted']);
 const NO_EFFECT_CODES={complete:new Set(['confirmed_reply_required']),keep:new Set(['response_not_started','response_already_finished','response_activity_expired','status_storage_required','indicator_kind_mismatch','invalid_runtime_arguments']),end:new Set(['status_storage_required']),begin:new Set(['response_already_finished','response_activity_expired','status_storage_required','indicator_kind_mismatch','invalid_runtime_arguments'])};
 const PROOF_KEYS=['v','bot_id','chat_id','sender_id','message_id','update_id','message_date','received_at','text_sha256'];
 const STATES=['sent','rejected','ambiguous','not_started'];
-const CODES=new Set(['status_storage_required','status_storage_invalid','indicator_kind_mismatch','rich_fallback_too_long','invalid_ux_payload','native_ux_route_required','ux_not_active','unsupported_receipt_source','verified_route_required','topic_route_required','topic_unavailable','verified_historical_route_required','bot_identity_changed','bridge_not_active','bridge_operation_in_progress','bridge_storage_unavailable','completion_already_attempted_with_other_text','confirmed_reply_required','draft_outcome_uncertain','edit_outcome_storage_uncertain','invalid_bridge_receipt','invalid_runtime_arguments','management_binding_mismatch','management_contract_required','notification_key_content_mismatch','operation_lock_lost','owner_not_configured','receipt_binding_mismatch','reply_already_attempted_with_other_text','response_activity_expired','response_already_finished','response_not_started','send_outcome_storage_uncertain','stale_bridge_receipt','telegram_auth_failed','telegram_conflict','telegram_network_uncertain','telegram_rate_limited','telegram_rejected','telegram_response_uncertain','verified_receipt_proof_required','unexpected_receipt_proof','serverless_response_invalid','serverless_response_too_large','serverless_response_interrupted','serverless_network_uncertain','serverless_redirect_refused','serverless_access_rejected','serverless_request_rejected','serverless_outcome_storage_uncertain','serverless_runtime_failure','serverless_runtime_reconciliation_required']);
+const CODES=new Set(['approval_pending','approval_unavailable','approval_mismatch','approval_consumed','approval_expired','artifact_mismatch','status_storage_required','status_storage_invalid','indicator_kind_mismatch','rich_fallback_too_long','invalid_ux_payload','native_ux_route_required','ux_not_active','unsupported_receipt_source','verified_route_required','topic_route_required','topic_unavailable','verified_historical_route_required','bot_identity_changed','bridge_not_active','bridge_operation_in_progress','bridge_storage_unavailable','completion_already_attempted_with_other_text','confirmed_reply_required','draft_outcome_uncertain','edit_outcome_storage_uncertain','invalid_bridge_receipt','invalid_runtime_arguments','management_binding_mismatch','management_contract_required','notification_key_content_mismatch','operation_lock_lost','owner_not_configured','receipt_binding_mismatch','reply_already_attempted_with_other_text','response_activity_expired','response_already_finished','response_not_started','send_outcome_storage_uncertain','stale_bridge_receipt','telegram_auth_failed','telegram_conflict','telegram_network_uncertain','telegram_rate_limited','telegram_rejected','telegram_response_uncertain','verified_receipt_proof_required','unexpected_receipt_proof','serverless_response_invalid','serverless_response_too_large','serverless_response_interrupted','serverless_network_uncertain','serverless_redirect_refused','serverless_access_rejected','serverless_request_rejected','serverless_outcome_storage_uncertain','serverless_runtime_failure','serverless_runtime_reconciliation_required']);
 const REASONS=new Set(['reply_message_not_found','chat_not_found','bot_blocked','user_deactivated','unclassified_telegram_rejection']);
 const record=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const has=(v,k)=>Object.prototype.hasOwnProperty.call(v,k);
@@ -32,11 +34,14 @@ const fail=code=>({ok:false,code,automatic_retry_allowed:false});
 const uncertain=code=>({...fail(code),status:'ambiguous'});
 const handled=result=>({handled:true,result});
 const legacy=()=>({handled:false,requires_legacy:true});
-const mismatch=operation=>({reply:'reply_already_attempted_with_other_text',complete:'completion_already_attempted_with_other_text',notify:'notification_key_content_mismatch'})[operation];
+const mismatch=operation=>({artifact:'artifact_mismatch',approval:'approval_mismatch',reply:'reply_already_attempted_with_other_text',complete:'completion_already_attempted_with_other_text',notify:'notification_key_content_mismatch'})[operation];
 class SafeError extends Error {constructor(code){super(code);this.code=code;}}
 const reject=code=>{throw new SafeError(code);};
 export function validServerlessRuntimeArgs(operation,args){
  if(!OPERATIONS.includes(operation)||!record(args))return false;
+ if(operation==='approval')return validApprovalRequest(args);
+ if(['consume_approval','approval_status'].includes(operation))return only(args,['action_hash'])&&validActionHash(args.action_hash);
+ if(operation==='artifact')return only(args,['artifact_hash'])&&validActionHash(args.artifact_hash);
  if(operation==='status')return only(args,['notification_key'])&&(!has(args,'notification_key')||validKey(args.notification_key));
  if(ONCE.includes(operation)&&has(args,'content'))return only(args,operation==='notify'?['notification_key','content','topic_key']:['content'])&&validateContent(args.content)&&!has(args,'text')&&(operation==='notify'?validKey(args.notification_key)&&(!has(args,'topic_key')||validKey(args.topic_key)):true);
  if(operation==='notify')return only(args,['notification_key','text'])&&Object.keys(args).length===2&&validKey(args.notification_key)&&fullText(args.text);
@@ -179,7 +184,7 @@ export async function readServerlessNotificationStatus({db,userId,notification_k
   return result;
  }catch{return fail('serverless_storage_unavailable');}
 }
-export async function runServerlessRuntime(operation,args,{db,userId,bound,proof,token,sources,nativeProject=false,loadNativeSources,fetcher=fetch,now=Date.now,inspectOnly=false}){
+export async function runServerlessRuntime(operation,args,{db,userId,bound,proof,token,sources,nativeProject=false,loadNativeSources,fetcher=fetch,now=Date.now,inspectOnly=false,uploadArtifact}){
  if(inspectOnly&&(operation!=='status'||!proof||Object.keys(args??{}).length))return handled(fail('invalid_runtime_arguments'));
  if(!validServerlessRuntimeArgs(operation,args))return handled(fail('invalid_runtime_arguments'));
  let anchor=null,opRow=null,lockedState=null;
@@ -222,7 +227,7 @@ export async function runServerlessRuntime(operation,args,{db,userId,bound,proof
    try {uxPayload={v:2,operation,request_key:proof?eventKey:args.notification_key,route:JSON.parse(metadata.route_json),reply_message_id:metadata.reply_message_id,content:requestContent,question:null};uxHash=(await compilePayload(uxPayload)).payload_sha256;}catch{return handled(fail(mismatch(operation)));}
    if(uxHash!==metadata.payload_sha256 || (operation==='reply' && proof?.v===2 && canonicalJson(uxPayload.route)!==canonicalJson(proof.route)))return handled(fail(mismatch(operation)));
   }
-  let textHash=operation==='end'?digest('end:'+args.reason):ux?uxHash:has(args,'text')?digest(args.text):null;
+  let textHash=operation==='artifact'?args.artifact_hash:operation==='approval'?digest(JSON.stringify([args.action_hash,args.ttl_seconds])):operation==='end'?digest('end:'+args.reason):ux?uxHash:has(args,'text')?digest(args.text):null;
   if(opRow&&opRow.state!=='not_attempted'&&ONCE.includes(operation)&&opRow.text_hash!==textHash)return handled(fail(mismatch(operation)));
   const savedResult=row=>{try{
    const result=operation==='end'?sanitizeEnd(JSON.parse(row.result_json)):sanitizeOutcome(JSON.parse(row.result_json));
@@ -243,6 +248,7 @@ export async function runServerlessRuntime(operation,args,{db,userId,bound,proof
   if(!match)reject('serverless_management_secret_missing_or_invalid');
   // Resolve project code only after local replay/legacy ownership decisions.
   if(loadNativeSources){const project=await loadNativeSources();if(!project.ok)return handled(project);sources=project.sources;nativeProject=true;}
+  if(RECEIPT_ACTIONS.includes(operation) && !nativeProject)return handled(fail('native_ux_route_required'));
   const bundled=sourceSnapshot(sources,nativeProject);
   if(sidecar && !opRow && (!nativeProject && (Object.keys(bundled).length!==Object.keys(runtimeSources).length || Object.keys(runtimeSources).some(key=>bundled[key]!==runtimeSources[key]))))reject('serverless_runtime_bundle_unavailable');
   const ctx={contract:'dot-bridge-management-v1',owner_id:userId,bot_id:bound.bot_id,...(proof?{receipt_proof:Object.fromEntries((proof.v===2?[...PROOF_KEYS,'route','source']:PROOF_KEYS).map(k=>[k,proof[k]]))}:{})};
@@ -254,6 +260,22 @@ export async function runServerlessRuntime(operation,args,{db,userId,bound,proof
     if(response.status===401||response.status===403)reject('serverless_access_rejected');
     if(!response.ok)reject('serverless_request_rejected');
     const raw=await boundedJson(response);
+    if(op==='authorize_artifact') {
+     if(raw.ok!==true)return sanitizeOutcome(raw);
+     const route=proof.v===2?proof.route:{kind:'legacy_general'};
+     if(raw.artifact_hash!==args.artifact_hash || canonicalJson(raw.route)!==canonicalJson(route))reject('serverless_response_invalid');
+     return {ok:true,route};
+    }
+    if(op==='approval_status') {
+     if(raw.ok!==true)return sanitizeOutcome(raw);
+     if(!['pending','decided','consumed','expired','ambiguous'].includes(raw.state)||raw.action_hash!==args.action_hash||!positive(raw.expires_at_ms)||!Number.isInteger(raw.retry_after_seconds)||raw.retry_after_seconds<0||raw.retry_after_seconds>5)reject('serverless_response_invalid');
+     return {ok:true,state:raw.state,action_hash:raw.action_hash,expires_at_ms:raw.expires_at_ms,retry_after_seconds:raw.retry_after_seconds};
+    }
+    if(op==='consume_approval') {
+     if(raw.ok!==true)return sanitizeOutcome(raw);
+     if(raw.action_hash!==args.action_hash||!['approve','deny'].includes(raw.decision))reject('serverless_response_invalid');
+     return {ok:true,action_hash:raw.action_hash,decision:raw.decision};
+    }
     if(op==='resolve_ux_payload') {
      if(!record(raw)||raw.ok!==true)return sanitizeOutcome(raw);
      if(!only(raw,['ok','payload','payload_sha256'])||Object.keys(raw).length!==3||!validHash(raw.payload_sha256))reject('serverless_response_invalid');
@@ -266,6 +288,10 @@ export async function runServerlessRuntime(operation,args,{db,userId,bound,proof
    try{return await Promise.race([task,new Promise((_,rejectTimeout)=>{timer=setTimeout(()=>{controller.abort();rejectTimeout(new SafeError('serverless_network_uncertain'));},8000);})]);}
    finally{clearTimeout(timer);}
   };
+  if(operation==='consume_approval'||operation==='approval_status') {
+   if(anchor?.state!=='owned')return handled(fail('serverless_runtime_reconciliation_required'));
+   return handled(await request(operation,args));
+  }
   const reconcile=async()=>{
    const snapshot=await request('status',kind==='notify'?{notification_key:args.notification_key}:{});
    if(!snapshot.ok)return snapshot;
@@ -280,7 +306,7 @@ export async function runServerlessRuntime(operation,args,{db,userId,bound,proof
      continue;
     }
     if(!ONCE.includes(row.operation))continue;
-    const remote=row.operation==='notify'?snapshot.outcome:row.operation==='reply'?snapshot.event?.reply:snapshot.event?.completion;
+    const remote=row.operation==='notify'?snapshot.outcome:row.operation==='reply'?snapshot.event?.reply:row.operation==='complete'?snapshot.event?.completion:null;
     if(!remote||remote.text_hash!==row.text_hash||(kind==='event'&&snapshot.event?.operation_locked!==false))continue;
     if(!['sent','rejected'].includes(remote.status))continue;
     const clean=publicResult(remote);
@@ -362,7 +388,10 @@ export async function runServerlessRuntime(operation,args,{db,userId,bound,proof
   }
   opRow=await readOp();
   let result;
-  try{if(ux&&(await get('SELECT enabled FROM telegram_ux_feature_state WHERE singleton=1 AND user_id=?',userId))?.enabled!==1)reject('ux_not_active');result=await request(operation,wireArgs);
+  try{if(ux&&(await get('SELECT enabled FROM telegram_ux_feature_state WHERE singleton=1 AND user_id=?',userId))?.enabled!==1)reject('ux_not_active');if(operation==='artifact'){
+    const authorized=await request('authorize_artifact',wireArgs);
+    result=authorized.ok?await uploadArtifact(authorized.route):authorized;
+   }else result=await request(operation,wireArgs);
    if(ONCE.includes(operation)&&result.ok&&result.status!=='sent')reject('serverless_response_invalid');
    if(operation==='end'&&result.ok&&!['finished','waiting'].includes(result.state))reject('serverless_response_invalid');
    if(operation!=='end'&&!ONCE.includes(operation)&&result.ok&&!((result.read_indication==='sent'&&result.thinking==='sent')||nonnegative(result.refresh_after_ms)))reject('serverless_response_invalid');

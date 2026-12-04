@@ -43,7 +43,7 @@ function fixture(t,options={}){
   const m=new vm.SourceTextModule(readFileSync(new URL(name+'.js',root),'utf8'),{context,identifier:name});cache.set(name,m);
   return m;
  };
- const call=async(input={})=>{const m=await load('endpoints/dotReadOnlyPreflight');if(m.status==='unlinked')await m.link((s,from)=>{assert.ok(['sdk','./ux-contract.js','./ux-rich.js','./ux-topics.js','./ux-schema.js','./ux-status.js','./schema-init.js'].includes(s)||s==='../lib/dotBridge.js');return load(s==='sdk'?'sdk':new URL(s,'file:///'+from.identifier+'.js').pathname.slice(1,-3));});if(m.status!=='evaluated')await m.evaluate();return m.namespace.default(input,{});};
+ const call=async(input={})=>{const m=await load('endpoints/dotReadOnlyPreflight');if(m.status==='unlinked')await m.link((s,from)=>{assert.ok(['sdk','./approvals.js','./ux-contract.js','./ux-rich.js','./ux-topics.js','./ux-schema.js','./ux-status.js','./schema-init.js'].includes(s)||s==='../lib/dotBridge.js');return load(s==='sdk'?'sdk':new URL(s,'file:///'+from.identifier+'.js').pathname.slice(1,-3));});if(m.status!=='evaluated')await m.evaluate();return m.namespace.default(input,{});};
  return {sql,apis,queries,call,unchanged:()=>assert.equal(snapshot(),before),writes:()=>writeCalls};
 }
 test('fixed preflight executes real runtime through EXPLAIN and exact zero-row run without send or changed rows',async t=>{

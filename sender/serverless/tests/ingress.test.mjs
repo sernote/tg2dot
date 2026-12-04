@@ -194,7 +194,7 @@ test('initialization pins one trusted acceptance cutoff without altering existin
   const f = await fixture(t);
   for (const args of [{}, { accept_after: 0 }, { accept_after: -1 }, { accept_after: cutoff, owner_id: 'other' }, { accept_after: 1792829900 }]) assert.equal((await invoke(f, 'initialize', args)).ok, false);
   assert.equal((await invoke(f, 'initialize')).ok, true);
-  assert.deepEqual({ ...f.sql.prepare('SELECT * FROM dot_bridge_ingress_control').get() }, { singleton: 1, ...binding, accept_after: cutoff });
+  assert.deepEqual({ ...f.sql.prepare('SELECT * FROM dot_bridge_ingress_control').get() }, { singleton: 1, ...binding, accept_after: cutoff, last_command_at: 0, last_command_date: 0, last_seen_command_date: 0 });
   assert.equal((await invoke(f, 'initialize', { accept_after: cutoff + 1 })).code, 'existing_ingress_control_mismatch');
   assert.equal(f.sql.prepare('SELECT accept_after FROM dot_bridge_ingress_control').get().accept_after, cutoff);
   const malformed = await fixture(t); malformed.sql.exec('CREATE TABLE dot_bridge_ingress_control(singleton INTEGER,accept_after INTEGER)');
@@ -233,4 +233,50 @@ test('ordinary legacy owner ingress rejects deferred guest ephemeral and direct-
  const f=await fixture(t);await invoke(f,'initialize');
  for(const key of ['guest_query_id','receiver_user','ephemeral_message_id','direct_messages_topic'])for(const value of [null,false,'id'])assert.equal((await intake(f,update(801,{[key]:value}))).ok,false,key);
  assert.equal(count(f),0);assert.equal(f.deliveries.length,0);
+});
+
+test('owner status consumes the direct command once and shares a durable rate limit with drain', async t => {
+  const f = await fixture(t); await invoke(f, 'initialize');
+  let clock = 1792829800000, drains = 0;
+  const replies = [];
+  f.api.sendMessage = async input => { replies.push(input); return { message_id: 1, chat: { id: binding.chat_id } }; };
+  f.handler = implementation.createIngressHandler({ db: f.db, api: f.api, now: () => clock,
+    drainPending: async () => { drains++; return { ok: true, accepted_count: 0 }; } });
+  const status = update(32, { text: '/status' }), drain = update(33, { text: '/drain', date: status.message.date + 10 });
+  for (const patch of [{ forward_origin: {} }, { forward_date: cutoff }, { via_bot: {} }, { quote: {} }, { reply_to_message: {} }, { external_reply: {} }]) {
+    assert.equal((await intake(f, update(1, { text: '/drain', ...patch }))).ignored, true);
+  }
+  assert.equal((await intake(f, update(1, { text: '/drain', from: { id: 999, is_bot: false } }))).ok, false);
+  assert.equal((await intake(f, update(1, { text: '/drain', chat: { id: 999, type: 'private' } }))).ok, false);
+  assert.equal(drains, 0);
+  const concurrent = await Promise.all([intake(f, status), intake(f, status)]);
+  assert.equal(concurrent.filter(result => result.ignored).length, 1);
+  assert.deepEqual(replies, [{ chat_id: binding.chat_id, text: 'В очереди: 0. Заблокировано: 0.' }]);
+  assert.equal((await intake(f, drain)).ignored, true);
+  assert.equal(drains, 0);
+  clock += 10000;
+  assert.equal((await intake(f, drain)).ignored, true, 'late replay of a throttled command stays consumed');
+  assert.equal((await intake(f, status)).ignored, true);
+  assert.equal((await intake(f, update(34, { text: '/drain', date: drain.message.date + 1 }))).ok, true);
+  assert.equal((await intake(f, drain)).ignored, true);
+  assert.equal(count(f), 0);
+  assert.equal(drains, 1);
+  assert.equal(replies.length, 2);
+});
+
+test('first durable legacy admission marks queued once, before relay, even on lost reaction ACK', async t => {
+  const f = await fixture(t); await invoke(f, 'initialize');
+  const reactions = [];
+  f.api.setMessageReaction = async input => {
+    assert.equal(row(f).state, 'pending');
+    assert.equal(f.deliveries.length, 0);
+    reactions.push(input);
+    throw Error('uncertain reaction result');
+  };
+  const message = update();
+  assert.equal((await intake(f, message)).ok, true);
+  assert.equal((await intake(f, message)).replayed, true);
+  assert.deepEqual(reactions, [{ chat_id: binding.chat_id, message_id: message.message.message_id,
+    reaction: [{ type: 'emoji', emoji: '⚡' }], is_big: false }]);
+  assert.equal(f.deliveries.length, 2);
 });

@@ -102,7 +102,12 @@ export const validateTopicName = safe(value => typeof value==='string' && value.
 export const validateRelayV2 = safe(value => {
   if (!exact(value, own(value??{},'display') ? ['v','update','issued_at','route','choice','display'] : ['v', 'update', 'issued_at', 'route', 'choice']) || value.v !== 2 || !positive(value.issued_at) || !validateRoute(value.route) || value.choice !== null || !record(value.update) || !Number.isSafeInteger(value.update.update_id) || value.update.update_id < 0) return false;
   const { update, route } = value;
-  if (own(value,'display') && (route.kind!=='topic' || !exact(value.display,['topic_name']) || !validateTopicName(value.display.topic_name))) return false;
+  if (own(value, 'display')) {
+    const display = value.display;
+    const hasBrief = record(display) && own(display, 'topic_brief');
+    if (route.kind !== 'topic' || !exact(display, hasBrief ? ['topic_name', 'topic_brief'] : ['topic_name']) || !validateTopicName(display.topic_name)) return false;
+    if (hasBrief && !(typeof display.topic_brief === 'string' && display.topic_brief.length <= 320 && scalars(display.topic_brief) > 0)) return false;
+  }
   const routeMatches = message => route.kind === 'topic' ? message.message_thread_id === route.thread_id : !own(message, 'message_thread_id') && message.is_topic_message !== true;
   const messageShape = message => record(message) && positive(message.message_id) && positive(message.date) && record(message.from) && positive(message.from.id) && record(message.chat) && positive(message.chat.id) && message.chat.type === 'private' && routeMatches(message);
   if (!exact(update, ['update_id', 'message']) || !messageShape(update.message)) return false;

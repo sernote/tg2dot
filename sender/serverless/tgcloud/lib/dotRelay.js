@@ -70,7 +70,7 @@ function validInput(input) {
 }
 
 /** Safe at module load: invocation-scoped WebCrypto is resolved only during calls. */
-export function createRelay({ db, api, fetch: fetcher, crypto: cryptoOverride, now = Date.now }) {
+export function createRelay({ db, api, fetch: fetcher, crypto: cryptoOverride, now = Date.now, pendingOnly = false }) {
   const ingress = createIngressManagement({ db, api, now });
   const readConfig = () => db.get('SELECT * FROM dot_bridge_config WHERE singleton=1', {});
   const readRelay = () => db.get('SELECT * FROM dot_bridge_relay_config WHERE singleton=1', {});
@@ -123,10 +123,10 @@ export function createRelay({ db, api, fetch: fetcher, crypto: cryptoOverride, n
       const hmac = async value => digestHex(await crypto.subtle.sign('HMAC', secret, bytes(value)));
       const ux = await readUxConfig(db, config);
       if(!await deliverySchema(db))return fail('delivery_not_prepared');
-      await repairTerminalDeliveries(db);
+      if (!pendingOnly) await repairTerminalDeliveries(db);
       // A crash after terminal queue commit must not lose its one-attempt notice.
       // Only rows owned by this delivery sidecar participate; no historical sweep.
-      for(const [v,table] of [[1,'dot_bridge_inbox'],...(ux?[[2,'dot_bridge_ux_inbox']]:[])]){
+      for(const [v,table] of pendingOnly ? [] : [[1,'dot_bridge_inbox'],...(ux?[[2,'dot_bridge_ux_inbox']]:[])]){
         const rejectedRows=await db.all("SELECT q.* FROM "+table+" q JOIN dot_bridge_delivery d ON d.relay_version=:v AND d.update_id=q.update_id AND d.payload_sha256=q.payload_sha256 WHERE q.state='rejected' AND d.phase='rejected' AND d.notice_checked=0 ORDER BY q.update_id LIMIT 3",{':v':v});
         let notices=0;
         for(const row of rejectedRows){
@@ -163,14 +163,18 @@ export function createRelay({ db, api, fetch: fetcher, crypto: cryptoOverride, n
       if(!await db.get('SELECT 1 ready WHERE '+unknown,{}))return {...result,bootstrap_pending:true};
       for(let tick=0;tick<3;tick++){
         const exists=queues.map(([v,table])=>`(d.relay_version=${v} AND EXISTS (SELECT 1 FROM ${table} q WHERE q.update_id=d.update_id AND q.payload_sha256=d.payload_sha256 AND q.state='pending'))`).join(' OR ');
-        const heads=await db.all("SELECT d.* FROM dot_bridge_delivery d WHERE ("+exists+") AND d.next_at<=:now AND (d.phase IN ('ready','reconcile') OR (d.phase='blocked' AND d.reason='attempt_limit') OR (d.phase='sending' AND d.lease_until<=:now)) AND NOT EXISTS (SELECT 1 FROM dot_bridge_delivery older WHERE older.scope=d.scope AND older.update_id<d.update_id AND older.phase NOT IN ('accepted','rejected')) ORDER BY d.update_id,d.relay_version LIMIT 3",{':now':now()});
+        // A Telegram command can dispatch only a fresh ready head. The same
+        // predicate fences the claim if another worker begins reconciliation.
+        const eligible = pendingOnly ? "(phase='ready' AND attempts=0)" :
+          "(phase IN ('ready','reconcile') OR (phase='blocked' AND reason='attempt_limit') OR (phase='sending' AND lease_until<=:now))";
+        const heads=await db.all("SELECT d.* FROM dot_bridge_delivery d WHERE ("+exists+") AND d.next_at<=:now AND "+eligible+" AND NOT EXISTS (SELECT 1 FROM dot_bridge_delivery older WHERE older.scope=d.scope AND older.update_id<d.update_id AND older.phase NOT IN ('accepted','rejected')) ORDER BY d.update_id,d.relay_version LIMIT 3",{':now':now()});
         let item,claim,prior;
         for(const head of heads){
           prior=head;const table=head.relay_version===2?'dot_bridge_ux_inbox':'dot_bridge_inbox';
           const row=await db.get('SELECT * FROM '+table+" WHERE update_id=:id AND payload_sha256=:hash AND state='pending'",{':id':head.update_id,':hash':head.payload_sha256});if(!row)continue;
           const candidate={...row,v:head.relay_version,scope:head.scope};if(deliveryScope(candidate,config)!==head.scope)return fail('relay_payload_conflict');
           const holder=digestHex(crypto.getRandomValues(new Uint8Array(16))),at=now();
-          const acquired=await db.run("UPDATE dot_bridge_delivery SET phase='sending',holder=:holder,generation=generation+1,lease_until=:until,attempts=MIN(attempts+1,24) WHERE relay_version=:v AND update_id=:id AND payload_sha256=:hash AND generation=:generation AND next_at<=:now AND (phase IN ('ready','reconcile') OR (phase='blocked' AND reason='attempt_limit') OR (phase='sending' AND lease_until<=:now)) AND NOT EXISTS (SELECT 1 FROM dot_bridge_delivery older WHERE older.scope=:scope AND older.update_id<:id AND older.phase NOT IN ('accepted','rejected')) AND "+unknown+"",{':v':head.relay_version,':id':head.update_id,':hash':head.payload_sha256,':generation':prior.generation,':scope':head.scope,':holder':holder,':until':at+60000,':now':at});
+          const acquired=await db.run("UPDATE dot_bridge_delivery SET phase='sending',holder=:holder,generation=generation+1,lease_until=:until,attempts=MIN(attempts+1,24) WHERE relay_version=:v AND update_id=:id AND payload_sha256=:hash AND generation=:generation AND next_at<=:now AND "+eligible+" AND NOT EXISTS (SELECT 1 FROM dot_bridge_delivery older WHERE older.scope=:scope AND older.update_id<:id AND older.phase NOT IN ('accepted','rejected')) AND "+unknown+"",{':v':head.relay_version,':id':head.update_id,':hash':head.payload_sha256,':generation':prior.generation,':scope':head.scope,':holder':holder,':until':at+60000,':now':at});
           if(Number(acquired.rowsAffected)!==1)continue;
           item=candidate;claim={...prior,holder,generation:prior.generation+1,attempts:Math.min(24,prior.attempts+1)};break;
         }

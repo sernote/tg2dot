@@ -49,7 +49,7 @@ python3 tools/configure.py config.local.json
 
 ## 4. Постоянный message pipeline
 
-1. Через доступные `list_event_sources`/`discover_webhook_schema` выбрать **свой** Receiver connector и создать одну постоянную `telegram.message` автоматизацию **в этом же dot** по `AGENT-HANDOFF.md`. Сохранять весь действующий trigger set. Не создавать choice подписку.
+1. Через доступные `list_event_sources`/`discover_webhook_schema` выбрать **свой** Receiver connector и создать одну постоянную `telegram.message` автоматизацию **в этом же dot**. Укажи агенту загрузить ресурс `AGENT-HANDOFF` из каталога `resources/list` Receiver и сверить его SHA-256. Сохранять весь действующий trigger set. Не создавать choice подписку.
 2. Проверить active verified subscription. Вызвать `arm_receiver`: acceptance cutoff исключает старую историю.
 3. **Обязательно** вызвать Sender `telegram_activate_bridge` с требуемым подтверждением и shared secret. Он проверяет подписанную readiness, фиксирует local bridge binding и устанавливает исходный webhook без удаления pending updates. Это не необязательный тест: без local bridge config ответы будут отклоняться. Чужой существующий webhook не перезаписывать.
 
@@ -61,8 +61,8 @@ python3 tools/configure.py config.local.json
 
 1. `telegram_serverless_maintenance`, `operation:"inspect_runtime"`: фиксированный read-only probe проверяет реальный bot identity и SDK, сохраняет проверенную привязку credential/bot. Пока проверка не успешна, native prepare обязан отказать.
 2. `telegram_serverless_native_migration`, `operation:"prepare"` с платформенной карточкой подтверждения: проверяет пустой revision0 проект, создаёт точные base/UX и delivery/rejection sidecar schemas в выключенном состоянии. Не принимает произвольные SQL/sources.
-3. `operation:"deploy"`: **один** expected-revision0 deploy текущего reviewed source map. Результат — новая lineage `telegram-dot-fresh-v2`, revision1. Это текущая логика, не старый production revision1.
-4. `operation:"activate"`: проверяет exact source/revision и подписанную v2 readiness, включает rich-only, фиксирует Sender gate и native webhook. Questions остаются OFF. Не выполнять исторические upgrades: их здесь нет.
+3. `operation:"deploy"`: **один** expected-revision0 deploy текущего reviewed source map. Результат — новая lineage `telegram-dot-workflow-v3`, revision1. Это текущая логика, не старый production revision1.
+4. `operation:"activate"`: проверяет exact source/revision и подписанную v2 readiness, фиксирует активацию в Sender и проверяет native webhook для `message` и `callback_query`. Обработчик нажатий принимает только решения по подписанным запросам одобрения. Не выполнять исторические upgrades: их здесь нет.
 5. После каждого шага читать результат. При uncertain не повторять; использовать status/readback и разбирать точный blocker. Pause/resume/drain — отдельные разрешённые операции, не автоматический retry-loop. Они требуют того же свежего reviewed profile, точных owner/bot/chat/sender и rich-only flags; неопределённый intent не сбрасывается.
 
 ## 6. Темы и один реальный обмен

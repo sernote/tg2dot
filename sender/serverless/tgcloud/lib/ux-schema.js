@@ -2,6 +2,7 @@
  * Helpers accept internally verified inputs, not raw public tool arguments.
  * SDK get/run statements are individually atomic; no transaction API is assumed.
  */
+import { APPROVAL_SCHEMA } from './approvals.js';
 import { STATUS_SCHEMA } from './ux-status.js';
 import { SCHEMA, INBOX_SCHEMA, INGRESS_CONTROL_SCHEMA, RELAY_SCHEMA } from './schema-init.js';
 import { canonicalJson, validateRoute } from './ux-contract.js';
@@ -41,6 +42,7 @@ export const UX_SCHEMA = Object.freeze([
     bot_id INTEGER NOT NULL CHECK (bot_id > 0),
     chat_id INTEGER NOT NULL CHECK (chat_id > 0),
     name TEXT NOT NULL,
+    topic_brief TEXT CHECK (topic_brief IS NULL OR length(topic_brief) BETWEEN 1 AND 320),
     state TEXT NOT NULL CHECK (state IN ('open', 'closed', 'deleted')),
     created_at INTEGER NOT NULL CHECK (created_at > 0),
     updated_at INTEGER NOT NULL CHECK (updated_at > 0),
@@ -63,6 +65,7 @@ export const UX_SCHEMA = Object.freeze([
       OR (state = 'rejected' AND accepted_at IS NULL AND rejected_at IS NOT NULL AND rejected_at > 0 AND rejection_reason IS NOT NULL))
   )` },
   STATUS_SCHEMA,
+  APPROVAL_SCHEMA,
 ]);
 const OPTIONAL_V1 = [
   {name:'dot_bridge_inbox',sql:INBOX_SCHEMA},

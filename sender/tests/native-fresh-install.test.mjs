@@ -1,3 +1,5 @@
+import {UX_SCHEMA} from '../serverless/tgcloud/lib/ux-schema.js';
+const uxStepCount=UX_SCHEMA.length+1;
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,createHmac} from 'node:crypto';
@@ -60,12 +62,12 @@ function fixture(t,{readiness={},badSignature=false,respond,freshDb=false}={}){
   if(url.endsWith('/manage/get'))return envelope({revision,canonical_modules:modules});
   if(url.endsWith('/manage/deploy')){revision=1;modules=structuredClone(body.changed_sources);return envelope({revision,canonical_modules:modules});}
   if(url.endsWith('/manage/webhook/sync')){synced=true;return envelope({in_sync:true});}
-  if(url.endsWith('/manage/webhook'))return envelope({url:synced?'https://cloud.telegram.org/app123/webhook':'https://old.example/webhook',expected:{url:'https://cloud.telegram.org/app123/webhook',allowed_updates:['message']},allowed_updates:['message'],in_sync:synced});
+  if(url.endsWith('/manage/webhook'))return envelope({url:synced?'https://cloud.telegram.org/app123/webhook':'https://old.example/webhook',expected:{url:'https://cloud.telegram.org/app123/webhook',allowed_updates:['message','callback_query']},allowed_updates:['message','callback_query'],in_sync:synced});
   assert.ok(url.endsWith('/manage/run'));const op=body.args.operation;
   if(body.module==='endpoints/dotInitialize')return envelope({result:{ok:true,initialized:true,table_count:4}});
   if(body.module==='endpoints/dotSetEnabled')return envelope({result:{ok:true,enabled:true,durable_attempts_preserved:true}});
   if(body.module==='endpoints/dotDeliveryControl')return envelope({result:{ok:true,version:1,prepared:true,bot_id:9001,chat_id:101,sender_id:101,enabled:uxEnabled,relay_enabled:enabled}});
-  if(body.module==='endpoints/dotUxControl'){if(op==='prepare_step')steps.push(body.args.step);if(op==='activate_rich_only')uxEnabled=true;return envelope({result:{ok:true,version:2,bot_id:9001,chat_id:101,sender_id:101,accept_after:cutoff,relay_enabled:true,prepared:steps.length===7,enabled:uxEnabled,topic_activation_at:null,completed_steps:[...steps],step_count:7}});}
+  if(body.module==='endpoints/dotUxControl'){if(op==='prepare_step')steps.push(body.args.step);if(op==='activate_rich_only')uxEnabled=true;return envelope({result:{ok:true,version:2,bot_id:9001,chat_id:101,sender_id:101,accept_after:cutoff,relay_enabled:true,prepared:steps.length===uxStepCount,enabled:uxEnabled,topic_activation_at:null,completed_steps:[...steps],step_count:uxStepCount}});}
   if(body.module==='endpoints/dotIngress')return envelope({result:op==='initialize'?{ok:true,initialized:true,table_count:2}:{ok:true,total_count:2,pending_count:1,accepted_count:1,rejected_count:0,private:secret}});
   assert.equal(body.module,'endpoints/dotRelay');if(op==='configure')return envelope({result:{ok:true,configured:true,already_configured:false,enabled}});if(op==='enable')enabled=true;if(op==='disable')enabled=false;return envelope({result:{ok:true,configured:true,enabled,key:relayKey}});
  };
@@ -75,7 +77,7 @@ function fixture(t,{readiness={},badSignature=false,respond,freshDb=false}={}){
 
 test('fresh install prepares current UX, deploys once to revision1, enables rich only',async t=>{
  const f=fixture(t);assert.equal((await f.call('prepare')).ok,true);
- assert.equal(f.calls.filter(c=>c.body?.module==='endpoints/dotUxControl'&&c.body.args.operation==='prepare_step').length,7);
+ assert.equal(f.calls.filter(c=>c.body?.module==='endpoints/dotUxControl'&&c.body.args.operation==='prepare_step').length,uxStepCount);
  assert.equal((await f.call('deploy')).revision,1);
  assert.deepEqual(f.modules,sources);
  const r=await f.call('activate');assert.equal(r.ok,true,JSON.stringify(r));assert.equal(r.phase,'active');
@@ -177,4 +179,18 @@ test('unknown delivery toggle cannot be overwritten by opposite toggle or activa
  let lose=false;const f=fixture(t,{respond:(_u,_i,b)=>{if(lose&&b?.module==='endpoints/dotRelay'&&b.args.operation==='disable')throw Error('unknown');}});
  await f.call('prepare');await f.call('deploy');await f.call('activate');lose=true;assert.equal((await f.call('pause')).ok,false);const n=f.calls.length;
  for(const op of ['resume','activate','pause'])assert.equal((await f.call(op)).ok,false);assert.equal(f.calls.length,n);
+});
+
+test('activation requires the deployed callback handler and Telegram subscription for approvals', async t => {
+ const nativeUrl='https://cloud.telegram.org/app123/webhook';
+ const f=fixture(t,{respond:(url)=>{
+   if(url.endsWith('/manage/webhook'))return envelope({url:nativeUrl,expected:{url:nativeUrl},in_sync:true,allowed_updates:['message']});
+ }});
+ assert.equal((await f.call('prepare')).ok,true);
+ assert.equal((await f.call('deploy')).ok,true);
+ const deployment=f.calls.find(call=>call.url.endsWith('/manage/deploy'));
+ assert.ok(deployment.body.manifest.includes('handlers/callback_query'));
+ assert.ok(deployment.body.changed_sources['handlers/callback_query'].includes('createApprovalHandler'));
+ assert.equal((await f.call('activate')).ok,false);
+ assert.equal(f.sql.prepare('SELECT phase FROM telegram_serverless_native_migration').get().phase,'uncertain');
 });

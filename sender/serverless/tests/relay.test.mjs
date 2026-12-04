@@ -258,3 +258,30 @@ test('historical attempt-limit blocked rows can reconcile but never resend an ab
  await operation(f,'drain');assert.equal(f.network.length,0);assert.equal(f.sql.prepare('SELECT phase FROM dot_bridge_delivery').get().phase,'reconcile');
  options.statusState='accepted';f.tick(300000);assert.equal((await operation(f,'drain')).accepted_count,1);assert.equal(f.network.length,0);
 });
+
+test('direct owner drain dispatches a bounded fresh batch and leaves every ambiguous FIFO head fenced', async t => {
+  const runCommand = async f => {
+    const handler = createIngressHandler({ ...f.deps, drainPending: implementation.createRelay({ ...f.deps, pendingOnly: true }) });
+    f.api.sendMessage = async input => ({ message_id: 901, chat: { id: input.chat_id } });
+    const value = update(20);
+    value.message.text = '/drain';
+    return handler(value.message, { update: value });
+  };
+  const fresh = await fixture(t); await initialize(fresh);
+  for (let i = 1; i <= 4; i++) await queue(fresh, i);
+  assert.equal((await runCommand(fresh)).ok, true);
+  assert.equal(fresh.network.length, 3);
+  assert.equal(fresh.sql.prepare("SELECT count(*) n FROM dot_bridge_inbox WHERE state='pending'").get().n, 1);
+  for (const [phase, reason] of [['reconcile', 'invalid_ack'], ['blocked', 'callback_outcome_uncertain'],
+    ['blocked', 'attempt_limit'], ['sending', null]]) {
+    const f = await fixture(t); await initialize(f); await queue(f, 1); await queue(f, 2);
+    const scope = JSON.stringify([binding.owner_id, binding.bot_id, binding.chat_id, 0]);
+    f.sql.prepare(`INSERT INTO dot_bridge_delivery (relay_version,update_id,payload_sha256,scope,phase,reason,attempts)
+      SELECT 1,update_id,payload_sha256,?,?,?,1 FROM dot_bridge_inbox WHERE update_id=1`).run(scope, phase, reason);
+    const before = f.sql.prepare('SELECT * FROM dot_bridge_delivery WHERE update_id=1').get();
+    assert.equal((await runCommand(f)).ok, true);
+    assert.deepEqual(f.sql.prepare('SELECT * FROM dot_bridge_delivery WHERE update_id=1').get(), before);
+    assert.equal(f.sql.prepare("SELECT count(*) n FROM dot_bridge_inbox WHERE state='pending'").get().n, 2);
+    assert.equal(f.network.length, 0, phase);
+  }
+});

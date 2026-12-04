@@ -1,5 +1,10 @@
 # Temporary response status
 
+The Sender exposes `telegram_response_status` with the signed `receipt` and
+an `action` of `begin`, `keep`, or `end`. Begin and keep accept an optional
+`kind` of `draft` or `typing`. Use optional plain `text` only for a draft.
+End requires `reason` of `waiting` or `finished`.
+
 ## Remaining status budget
 
 Typing has a 5000 ms lease and a 4000 ms minimum refresh interval. If begin takes
@@ -40,5 +45,5 @@ fade according to the client/API lifetime; actual disappearance requires a clien
 observation. The read reaction is separate from the temporary working indicator.
 Final reservation fences late statuses before sending. A tool/API failure retains
 its known or ambiguous outcome; neither end nor elapsed time bypasses that fence.
-Choice receipts retain their existing exclusions from begin/keep/end.
+The native ⚡ reaction records queue admission. The 👀 reaction follows reading the event and starting its response indication.
 

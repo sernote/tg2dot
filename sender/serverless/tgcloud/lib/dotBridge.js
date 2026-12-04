@@ -9,8 +9,10 @@ import { admitProofRoute, readUxConfig, readTopicActivationAt } from './ux-topic
  * ctx is NOT an authentication token: only the private adapter's authenticated
  * management transport may construct it. Public Mini App calls are rejected.
  */
-const OPERATIONS = new Set(['reply', 'complete', 'begin', 'keep', 'end', 'notify', 'status', 'resolve_ux_payload']);
-const RECEIPT_OPERATIONS = new Set(['reply', 'complete', 'begin', 'keep', 'end']);
+import {handleApproval, validApprovalRequest, validActionHash} from './approvals.js';
+const RECEIPT_ACTIONS=['authorize_artifact','approval','consume_approval','approval_status'];
+const OPERATIONS = new Set([...RECEIPT_ACTIONS, 'reply', 'complete', 'begin', 'keep', 'end', 'notify', 'status', 'resolve_ux_payload']);
+const RECEIPT_OPERATIONS = new Set([...RECEIPT_ACTIONS, 'reply', 'complete', 'begin', 'keep', 'end']);
 const PROOF_KEYS = ['v', 'bot_id', 'chat_id', 'sender_id', 'message_id', 'update_id', 'message_date', 'received_at', 'text_sha256'];
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const record = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -41,6 +43,9 @@ const reject = code => { throw new RuntimeError(code); };
 function validInput(input) {
   if (!only(input, ['operation', 'args']) || Object.keys(input).length !== 2 || !OPERATIONS.has(input.operation) || !record(input.args)) return false;
   const { operation, args } = input;
+  if (operation==='approval') return validApprovalRequest(args);
+  if (operation==='consume_approval'||operation==='approval_status') return only(args,['action_hash']) && validActionHash(args.action_hash);
+  if (operation==='authorize_artifact') return only(args,['artifact_hash']) && validActionHash(args.artifact_hash);
   if (operation === 'resolve_ux_payload') return only(args,['operation','content','notification_key','topic_key']) && ['reply','complete','notify'].includes(args.operation) && validateContent(args.content) && (args.operation==='notify' ? validKey(args.notification_key) && (!has(args,'topic_key') || validKey(args.topic_key)) : !has(args,'notification_key') && !has(args,'topic_key'));
   if (['reply','complete','notify'].includes(operation) && only(args,['payload','payload_sha256']) && Object.keys(args).length===2) return record(args.payload) && typeof args.payload_sha256==='string' && /^[a-f0-9]{64}$/.test(args.payload_sha256);
   if (operation === 'status') return only(args, ['notification_key']) && (!has(args, 'notification_key') || validKey(args.notification_key));
@@ -561,6 +566,17 @@ export function createRuntime({ db, api, BotApiError, crypto = globalThis.crypto
       if (has(input.args,'payload')) {const replay=await uxReplay(input.operation,input.args,config,proof);if(replay)return replay;}
       if (config.enabled !== 1) return fail('bridge_not_active');
       const eventKey = proof ? `${config.bot_id}:${proof.update_id}` : null;
+      if(RECEIPT_ACTIONS.includes(input.operation)) {
+        let route;
+        try {route=await admitProofRoute(proof,config,db,hash);} catch(error){knownUxError(error);}
+        if(input.operation==='approval_status')return await handleApproval(input.operation,input.args,{db,now,config,proof,route});
+        return await withOperation(eventKey,async current=>{
+          await stillEnabled(config); await current();
+          if(input.operation==='authorize_artifact')return {ok:true,route,artifact_hash:input.args.artifact_hash};
+          await verifyBot(config);
+          return handleApproval(input.operation,input.args,{db,api,crypto,now,hash,current,config,proof,route});
+        });
+      }
       let result;
       if(has(input.args,'payload')) result=input.operation==='notify'?await sendUxAttempt('notify',input.args,config,null):await withOperation(eventKey,current=>sendUxAttempt(input.operation,input.args,config,proof,current));
       else if(plainUx)result=await withOperation(eventKey,current=>sendPlainV2(input.operation,input.args,config,proof,current));

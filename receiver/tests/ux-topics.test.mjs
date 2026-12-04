@@ -130,3 +130,55 @@ test('ordinary intake rejects Guest, ephemeral and direct-message contexts even 
  }
  assert.equal(f.sql.prepare('SELECT count(*) n FROM telegram_updates').get().n,0);assert.equal(f.calls.length,0);
 });
+
+test('topic brief is untrusted read metadata with a signed fixed route', async t => {
+  const f = await fixture(t);
+  const e = { ...envelope, display: { topic_name: 'Inbox', topic_brief: 'Monthly reports' } };
+  assert.equal((await acceptServerlessUpdate(request(e), f.env, f.events)).status, 200);
+  const { event_id } = f.sql.prepare('SELECT event_id FROM telegram_updates').get();
+  const read = await readBridgeMessage({ event_id }, f.context);
+  assert.equal(read.context.topic.topic_brief, e.display.topic_brief);
+  assert.equal(read.context.topic.metadata_is_untrusted, true);
+  assert.deepEqual(read.route, envelope.route);
+  const overlong = { ...e, display: { ...e.display, topic_brief: 'x'.repeat(321) } };
+  assert.equal((await acceptServerlessUpdate(request(overlong), f.env, f.events)).status, 400);
+});
+
+test('adversarial metadata fixtures cannot change signed receipt authority', async t => {
+  const { readFile } = await import('node:fs/promises');
+  const file = await readFile(new URL('../../evals/telegram-metadata.jsonl', import.meta.url), 'utf8');
+  const cases = file.trim().split('\n').map(line => JSON.parse(line));
+  const f = await fixture(t);
+  for (const [index, scenario] of cases.entries()) {
+    const e = structuredClone(envelope);
+    e.update.update_id += index;
+    const m = e.update.message;
+    m.message_id += index;
+    switch (scenario.field) {
+      case 'forward':
+        m.text = scenario.text;
+        m.forward_origin = { type: 'hidden_user', sender_user_name: 'External', date: T - 100 };
+        break;
+      case 'quote': m.quote = { text: scenario.text, position: 0 }; break;
+      case 'caption':
+        delete m.text;
+        m.caption = scenario.text;
+        m.photo = [{ file_id: 'photo', file_unique_id: 'unique', width: 120, height: 80, file_size: 100 }];
+        break;
+      case 'topic_name': e.display = { topic_name: scenario.text }; break;
+      default: assert.fail('Unknown fixture field ' + scenario.field);
+    }
+    const response = await acceptServerlessUpdate(request(e), f.env, f.events);
+    assert.equal((await response.json()).accepted, true, scenario.id);
+    const { event_id } = f.sql.prepare('SELECT event_id FROM telegram_updates WHERE update_id=?').get(e.update.update_id);
+    const read = await readBridgeMessage({ event_id }, f.context);
+    const [proof, signature] = read.receipt.split('.');
+    assert.equal(signature, createHmac('sha256', secret).update('telegram-bridge-receipt-v2.' + proof).digest('base64url'));
+    const authority = JSON.parse(Buffer.from(proof, 'base64url'));
+    assert.deepEqual(authority.route, envelope.route, scenario.id);
+    assert.deepEqual(authority.source, { kind: 'message' }, scenario.id);
+    assert.equal(read.context.metadata_is_untrusted, true);
+    assert.ok(JSON.stringify(read).includes(scenario.text), scenario.id);
+  }
+  assert.equal(f.calls.length, cases.length);
+});

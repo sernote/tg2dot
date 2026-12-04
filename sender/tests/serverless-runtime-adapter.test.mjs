@@ -135,7 +135,7 @@ test('late HTTP uncertainty cannot overwrite an already reconciled sent proof',a
 test('Worker D1 preserves remote ownership, fixed requests and cached result on rollback',async()=>{
  const calls=[];
  const worker=`import {runServerlessRuntime} from './lib/adapter.mjs';export default {async fetch(request,env){const input=await request.json();return Response.json(await runServerlessRuntime(input.operation,input.args,{db:env.DB,userId:'owner',bound:${JSON.stringify(bound)},proof:${JSON.stringify(proof)},token:${JSON.stringify(token)},sources:${JSON.stringify(sources)},now:()=>${NOW}}));}};`;
- const mf=new Miniflare({modulesRoot:'/',modules:[{type:'ESModule',path:'/worker.mjs',contents:worker},{type:'ESModule',path:'/serverless/tgcloud/lib/ux-contract.js',contents:readFileSync(new URL('../serverless/tgcloud/lib/ux-contract.js',import.meta.url),'utf8')},{type:'ESModule',path:'/serverless/tgcloud/lib/ux-rich.js',contents:readFileSync(new URL('../serverless/tgcloud/lib/ux-rich.js',import.meta.url),'utf8')},{type:'ESModule',path:'/lib/adapter.mjs',contents:readFileSync(new URL('../lib/serverless-runtime-adapter.mjs',import.meta.url),'utf8')},{type:'ESModule',path:'/lib/serverless-runtime-bundle.mjs',contents:readFileSync(new URL('../lib/serverless-runtime-bundle.mjs',import.meta.url),'utf8')}],compatibilityDate:'2026-05-15',compatibilityFlags:['nodejs_compat'],d1Databases:['DB'],cf:false,outboundService:async request=>{calls.push({url:request.url,body:await request.json()});return response(sent());}});
+ const mf=new Miniflare({modulesRoot:'/',modules:[{type:'ESModule',path:'/worker.mjs',contents:worker},{type:'ESModule',path:'/serverless/tgcloud/lib/ux-contract.js',contents:readFileSync(new URL('../serverless/tgcloud/lib/ux-contract.js',import.meta.url),'utf8')},{type:'ESModule',path:'/serverless/tgcloud/lib/ux-rich.js',contents:readFileSync(new URL('../serverless/tgcloud/lib/ux-rich.js',import.meta.url),'utf8')},{type:'ESModule',path:'/serverless/tgcloud/lib/approvals.js',contents:readFileSync(new URL('../serverless/tgcloud/lib/approvals.js',import.meta.url),'utf8')},{type:'ESModule',path:'/lib/adapter.mjs',contents:readFileSync(new URL('../lib/serverless-runtime-adapter.mjs',import.meta.url),'utf8')},{type:'ESModule',path:'/lib/serverless-runtime-bundle.mjs',contents:readFileSync(new URL('../lib/serverless-runtime-bundle.mjs',import.meta.url),'utf8')}],compatibilityDate:'2026-05-15',compatibilityFlags:['nodejs_compat'],d1Databases:['DB'],cf:false,outboundService:async request=>{calls.push({url:request.url,body:await request.json()});return response(sent());}});
  try{
   const db=await mf.getD1Database('DB');
   for(const file of readdirSync(new URL('../drizzle/',import.meta.url)).filter(f=>f.endsWith('.sql')).sort())for(const query of readFileSync(new URL('../drizzle/'+file,import.meta.url),'utf8').split('--> statement-breakpoint').filter(s=>s.trim()))await db.prepare(query.trim()).run();
@@ -183,7 +183,7 @@ test('UX source snapshot accepts only the exact canonical third module, while v1
 
 test('current rich UX snapshot requires exact closed eight-module reviewed set, never optional-module unions',async t=>{
  const {runtimeSources}=await import('../lib/serverless-runtime-bundle.mjs');
- assert.equal(Object.keys(runtimeSources).length,8);
+ assert.equal(Object.keys(runtimeSources).length,9);
  assert.equal(typeof runtimeSources['lib/ux-rich'],'string');
  const f=fixture(t);assert.equal((await f.call('reply',{text:'Hello'},{sources:runtimeSources})).result.status,'sent');
  for(const snapshot of [

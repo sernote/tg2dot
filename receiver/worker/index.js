@@ -29,9 +29,19 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
 const ownerRow = env => env.DB.prepare('SELECT user_id, bound_at, bootstrap_sealed FROM receiver_owner WHERE singleton = 1').first();
 function rpcError(id, code, message, status = 200, data) { return json({ jsonrpc: '2.0', id, error: { code, message, ...(data ? { data } : {}) } }, status); }
 function success(body, value, modern) {
-  const catalog = ['server/discover', 'tools/list', 'events/list'].includes(body.method);
-  return json({ jsonrpc: '2.0', id: body.id, result: modern ? { ...value, resultType: 'complete', ...(catalog ? { ttlMs: 0, cacheScope: 'private' } : {}) } : value });
+  const cacheable = ['server/discover', 'tools/list', 'events/list', 'resources/list', 'resources/read'].includes(body.method);
+  return json({ jsonrpc: '2.0', id: body.id, result: modern ? { ...value, resultType: 'complete', ...(cacheable ? { ttlMs: 0, cacheScope: 'private' } : {}) } : value });
 }
+// esbuild inlines the reviewed Markdown in the Worker. Direct Node imports read
+// that same source lazily, only after the resource owner check.
+async function handoffText() {
+  if (typeof TG2DOT_AGENT_HANDOFF_TEXT === 'undefined') {
+    const { readFile } = await import('node:fs/promises');
+    return readFile(new URL('../../docs/AGENT-HANDOFF.md', import.meta.url), 'utf8');
+  }
+  return TG2DOT_AGENT_HANDOFF_TEXT;
+}
+
 function toolResult(value) { return { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value, ...(value.ok === false ? { isError: true } : {}) }; }
 async function boundedJson(request, max = 65_536) {
   if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) throw { status: 415 };
@@ -66,8 +76,8 @@ export async function handleMcp(request, env, { bootstrapSha256 = RECEIVER_BOOTS
   const ok = value => success(body, value, modern);
   if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
   if (body.id === undefined) return rpcError(null, -32600, 'Request ID required', 400);
-  if (body.method === 'initialize') return ok({ protocolVersion: body.params?.protocolVersion === MODERN ? MODERN : '2025-03-26', capabilities: { tools: {}, events: {} }, serverInfo: { name: 'telegram-bridge-receiver', version: '0.1.0' } });
-  if (body.method === 'server/discover') return ok({ supportedVersions: [MODERN], capabilities: { tools: {}, events: {} }, serverInfo: { name: 'telegram-bridge-receiver', version: '0.1.0' } });
+  if (body.method === 'initialize') return ok({ protocolVersion: body.params?.protocolVersion === MODERN ? MODERN : '2025-03-26', capabilities: { tools: {}, events: {}, resources: {} }, serverInfo: { name: 'telegram-bridge-receiver', version: '0.1.0' } });
+  if (body.method === 'server/discover') return ok({ supportedVersions: [MODERN], capabilities: { tools: {}, events: {}, resources: {} }, serverInfo: { name: 'telegram-bridge-receiver', version: '0.1.0' } });
   if (body.method === 'ping') return ok({});
   if (body.method === 'events/list') return ok({ events: [EVENT] });
   if ((body.method === 'tools/call' && body.params?.name === 'read_bridge_choice') || (['events/subscribe','events/unsubscribe'].includes(body.method) && body.params?.name !== 'telegram.message')) return rpcError(body.id, -32602, 'Only telegram.message is supported in lite', 400);
@@ -110,6 +120,18 @@ export async function handleMcp(request, env, { bootstrapSha256 = RECEIVER_BOOTS
     const owner = await ownerRow(env);
     const ownerEnd=clockSample(()=>timingClock.monotonicNow());
     if (owner?.user_id !== userId || owner.bootstrap_sealed !== 1) return rpcError(body.id, -32003, 'Receiver owner authorization required', 403);
+    if (body.method === 'resources/list' || body.method === 'resources/read') {
+      const text = await handoffText();
+      const sha256 = createHash('sha256').update(text).digest('hex');
+      const uri = 'tg2dot://agent/handoff/v1/' + sha256;
+      const mimeType = 'text/markdown';
+      if (body.method === 'resources/list') {
+        return ok({ resources: [{ uri, name: 'AGENT-HANDOFF', mimeType,
+          _meta: { 'tg2dot/version': 1, 'tg2dot/sha256': sha256 } }] });
+      }
+      if (body.params?.uri !== uri) return rpcError(body.id, -32002, 'Unknown resource');
+      return ok({ contents: [{ uri, mimeType, text }] });
+    }
     const context = { ...events, db: env.DB, userId, webhookSecret: env.TELEGRAM_WEBHOOK_SECRET };
     if (body.method === 'tools/call' && name === 'receiver_status') return ok(toolResult({ owner_bound: true, bootstrap_sealed: true, intake_enabled: TELEGRAM_INTAKE_ENABLED, public_bootstrap_disabled: true, callback_delivery_enabled: publicFetchConfirmed(), webhook_secret_configured: validWebhookSecret(env.TELEGRAM_WEBHOOK_SECRET), ...await bridgeStatus(context) }));
     if (body.method === 'tools/call' && name === 'arm_receiver') return ok(toolResult(await armReceiver(args, context)));
@@ -158,7 +180,7 @@ async function deliverOwnerUpdate(update, env, owner, events, secret, verifiedRe
   const item = bridgeMessage(update);
   if (!item) return { status: 200, ignored: true };
   const m = item.message;
-  const options = { includeTopic: !!verifiedRelay, topicName: verifiedRelay?.display?.topic_name };
+  const options = { includeTopic: !!verifiedRelay, topicName: verifiedRelay?.display?.topic_name, topicBrief: verifiedRelay?.display?.topic_brief };
   const verifiedUx = verifiedRelay ? { v: 2, route: verifiedRelay.route, source: { kind: 'message' }, choice: null, payload_sha256: await relayPayloadSha256(verifiedRelay) } : undefined;
   // Both projections are computed only from this verified intake. The legacy
   // value is for immutable old-row comparisons, never new-row enrichment.
