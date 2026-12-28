@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
@@ -173,4 +174,51 @@ test('sendArtifact rejects closed topics before reservation and succeeds after r
   await b.run("UPDATE topics SET is_closed=0 WHERE topic_key='thread:8'");
   assert.equal((await send(b, [file('application/pdf', pdf)])).status, 'sent');
   assert.equal(b.by('sendDocument').length, 1);
+});
+
+// Synthetic stereo tones (220/330 Hz, 48 kHz), 8 s libopus CBR 118000,
+// 233-byte comment to exercise a 119726-byte upload without private audio.
+test('owner MCP uploads intact stereo Opus to the private topic and retains only safe failure details', async t => {
+  const b = await bridge(t);
+  const bytes = readFileSync(new URL('./fixtures/stereo.ogg', import.meta.url));
+  const voice = file('audio/ogg', bytes, 'stereo.ogg');
+  assert.equal(bytes.length, 119726);
+  assert.equal(voice.data_base64.length, 159636);
+  const caption = 'Проверка звука';
+  const cases = [
+    [() => ok(sent({ message_thread_id: 8 })), 'sent'],
+    [() => fail(400, 'Bad Request: message thread not found'), 'rejected', 400, 400, 'thread_not_found'],
+    [() => new Response('body too large', { status: 413 }), 'rejected', 413, null, 'http_error'],
+    [() => Response.json({ ok: false, error_code: 403, description: 'secret 987654321 ' + caption + voice.data_base64 }),
+      'rejected', 200, 403, 'api_error'],
+    [() => fail(503, 'unavailable'), 'ambiguous', 503, 503, 'api_error'],
+  ];
+  for (const [i, [handler, status, http_status, telegram_error_code, failure_reason]] of cases.entries()) {
+    const event_id = 'voice' + i;
+    await b.seed(event_id, 8, { id: 50 + i });
+    b.handlers.sendVoice = handler;
+    const submit = () => send(b, [voice], caption, event_id);
+    const result = await submit();
+    assert.equal(result.status, status);
+    const call = b.by('sendVoice')[i];
+    assert.match(call.headers.get('content-type'), /^multipart\/form-data;.*boundary=/);
+    const { voice: part, ...fields } = call.body;
+    assert.deepEqual(fields, { chat_id: '42', message_thread_id: '8', caption });
+    assert.equal(part.name, voice.filename);
+    assert.equal(part.type, voice.mime_type);
+    assert.ok(bytes.equals(Buffer.from(await part.arrayBuffer())));
+    const replay = await submit();
+    assert.equal(replay.replayed, true);
+    assert.equal(b.calls.length, i + 1);
+    if (status === 'sent') continue;
+    const row = (await b.tool('bridge_status', { event_id })).outbox.artifact;
+    assert.equal(row.telegram_message_id, null);
+    assert.equal(row.error_code, result.error);
+    for (const item of [result, replay, row]) {
+      assert.equal(item.http_status, http_status);
+      assert.equal(item.telegram_error_code, telegram_error_code);
+      assert.equal(item.failure_reason, failure_reason);
+      assert.ok(!/secret|987654321|Проверка|T2dnUw/.test(JSON.stringify(item)));
+    }
+  }
 });

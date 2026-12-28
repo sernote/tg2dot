@@ -108,6 +108,9 @@ export interface OutboxRow {
   telegram_message_id: number | null;
   reply_elapsed_s: number | null;
   error_code: string | null;
+  http_status: number | null;
+  telegram_error_code: number | null;
+  failure_reason: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -360,13 +363,15 @@ export async function reserveOutbox(db: D1Database, entry: NewOperation): Promis
 }
 
 type Settlement = Pick<OutboxRow, 'updated_at'> &
-  Partial<Pick<OutboxRow, 'telegram_message_id' | 'reply_elapsed_s' | 'error_code'>>;
+  Partial<Pick<OutboxRow, 'telegram_message_id' | 'reply_elapsed_s' | 'error_code' |
+    'http_status' | 'telegram_error_code' | 'failure_reason'>>;
 
 export function settleOutbox(db: D1Database, opKey: string, status: Exclude<OutboxStatus, 'sending'>, fields: Settlement) {
   return changed(db.prepare(`UPDATE outbox SET status=?, telegram_message_id=?, reply_elapsed_s=?,
-    error_code=?, updated_at=? WHERE op_key=? AND status='sending'`)
+    error_code=?, http_status=?, telegram_error_code=?, failure_reason=?, updated_at=? WHERE op_key=? AND status='sending'`)
     .bind(status, fields.telegram_message_id ?? null, fields.reply_elapsed_s ?? null,
-      fields.error_code ?? null, fields.updated_at, opKey));
+      fields.error_code ?? null, fields.http_status ?? null, fields.telegram_error_code ?? null,
+      fields.failure_reason ?? null, fields.updated_at, opKey));
 }
 
 export async function getReplyLatencyStats(db: D1Database, limit = 50): Promise<ReplyLatencyStats> {

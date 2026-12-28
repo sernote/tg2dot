@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { migrateDatabase } from './migrate.mjs';
 import { readFileSync } from 'node:fs';
 import { createHmac } from 'node:crypto';
 import { Miniflare, Response } from 'miniflare';
@@ -12,7 +13,6 @@ export const delivery = {
   delivery: { url: 'https://hooks.example.org/event', mode: 'webhook', secret: 'whsec_' + Buffer.alloc(32, 1).toString('base64') },
 };
 const contents = readFileSync(new URL('../dist/server/index.js', import.meta.url), 'utf8');
-const sql = readFileSync(new URL('../dist/.openai/drizzle/0000_init.sql', import.meta.url), 'utf8');
 export const ok = result => Response.json({ ok: true, result });
 export const fail = (status, description) => Response.json({ ok: false, error_code: status, description }, { status });
 export const sent = (overrides = {}) => ({ chat: { id: 42 }, message_id: 400, date: 1030, ...overrides });
@@ -70,7 +70,7 @@ export async function bridge(t, { active = true, migrate = true, initialToken = 
   let db;
   try {
     db = await mf.getD1Database('DB');
-    if (migrate) await db.batch(sql.split('--> statement-breakpoint').map(s => db.prepare(s.trim())));
+    if (migrate) await migrateDatabase(db, '../dist/.openai/drizzle/');
   } catch (error) {
     await dispose();
     throw error;

@@ -39,6 +39,31 @@ export class TelegramApiError extends Error {
   }
 }
 
+// Never persist or return upstream text, even after token redaction.
+const reasons = new Map([
+  ['message thread not found', 'thread_not_found'],
+  ['topic_closed', 'topic_closed'],
+  ['topic closed', 'topic_closed'],
+  ['voice_messages_forbidden', 'voice_messages_forbidden'],
+  ['not enough rights to send voice notes to the chat', 'voice_messages_forbidden'],
+  ['file is too big', 'file_too_big'],
+  ['file must be non-empty', 'empty_file'],
+  ['there is no voice in the request', 'missing_voice'],
+  ['failed to parse multipart form data', 'invalid_multipart'],
+  ['message caption is too long', 'caption_too_long'],
+  ['chat not found', 'chat_not_found'],
+  ['bot was blocked by the user', 'bot_blocked'],
+]);
+
+export function failureDiagnostics(err: TelegramApiError) {
+  const http_status = err.httpStatus;
+  const telegram_error_code = err.errorCode;
+  const failure_reason = telegram_error_code !== null
+    ? reasons.get(err.message.toLowerCase().replace(/^(bad request|forbidden): /, '')) ?? 'api_error'
+    : http_status !== null && http_status >= 400 ? 'http_error' : err.kind;
+  return { http_status, telegram_error_code, failure_reason };
+}
+
 interface Options {
   fetcher?: typeof fetch;
   timeoutMs?: number;
@@ -75,7 +100,11 @@ export function redactToken(text: string, token: string) {
 }
 
 function failure(status: number, token: string, data?: Envelope<unknown>) {
-  const code = Number.isSafeInteger(data?.error_code) ? data!.error_code! : status;
+  // HTTP-only failures must not invent a Telegram error_code.
+  const raw = data?.error_code;
+  const apiCode = data?.ok === false && typeof raw === 'number' && Number.isInteger(raw) &&
+    raw >= 400 && raw <= 599 ? raw : null;
+  const code = apiCode ?? status;
   let kind: ErrorKind = 'rejected';
   if (status >= 500 || code >= 500 || status === 408) kind = 'network_uncertain';
   else if (code === 429 || status === 429) kind = 'rate_limited';
@@ -86,7 +115,7 @@ function failure(status: number, token: string, data?: Envelope<unknown>) {
   const description = typeof data?.description === 'string'
     ? redactToken(data.description, token).slice(0, 512)
     : kind;
-  return new TelegramApiError(kind, status, description, code, typeof retry === 'number' && retry > 0 ? retry : null);
+  return new TelegramApiError(kind, status, description, apiCode, typeof retry === 'number' && retry > 0 ? retry : null);
 }
 
 export async function callTelegramApi<T>(token: string, method: string,

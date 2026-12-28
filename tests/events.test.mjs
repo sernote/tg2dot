@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { migrateDatabase } from './migrate.mjs';
 import { Miniflare } from 'miniflare';
 import * as store from '../src/db.ts';
 
@@ -15,8 +15,7 @@ let db;
 after(() => mf.dispose());
 before(async () => {
   db = await mf.getD1Database('DB');
-  const sql = readFileSync(new URL('../drizzle/0000_init.sql', import.meta.url), 'utf8');
-  await db.batch(sql.split('--> statement-breakpoint').map(statement => db.prepare(statement.trim())));
+  await migrateDatabase(db);
 });
 
 function message(id, topic = 'general') {
