@@ -59,6 +59,14 @@ Wait at least 10 seconds between commands. You can also send `/status` as a regu
 | Notifications | Owner-approved messages to General or an open topic, keyed against duplicates |
 | Local media helpers | Optional [Python scripts](scripts/media/) for offline transcription, voice/video preparation, and attachment extraction |
 
+For failed sends, check `bridge_status(event_id)` and the matching outbox entry.
+Migration `0001_outbox_diagnostics` adds nullable `http_status`, `telegram_error_code` and
+`failure_reason`. Only recognized descriptions become specific labels such as
+`thread_not_found`. Unknown API errors use `api_error`. An HTTP error without a valid
+Bot API error code uses `http_error` and leaves the Telegram code empty. The bridge
+discards raw descriptions. Older entries cannot recover these details. Do not resend
+a rejected, ambiguous or pending artifact under a different key or in another topic.
+
 <a id="architecture"></a>
 ## How it works
 

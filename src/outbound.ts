@@ -3,7 +3,7 @@ import {
   getOutbox, getTopic, randomHex, reserveOutbox, setApprovalPromptMessageId, settleOutbox,
   sha256Hex, topicKeyFor, updateMessageProgress, type MessageRow,
 } from './db.ts';
-import { botIdFromToken, callTelegramApi, TelegramApiError } from './telegram.ts';
+import { botIdFromToken, callTelegramApi, failureDiagnostics, TelegramApiError } from './telegram.ts';
 import { compilePlainFallback, compileRichMessage, validateRichContent } from './rich.ts';
 
 export interface Options {
@@ -77,8 +77,10 @@ export async function sendOnce(db: D1Database, op: Operation, send: () => Promis
   const opKey = op.kind + ':' + op.key;
   const replay = (row: NonNullable<Awaited<ReturnType<typeof getOutbox>>>) => {
     requireValid(row.payload_hash === op.hash, op.kind + '_already_attempted_with_other_payload');
+    const { http_status, telegram_error_code, failure_reason } = row;
     return { ok: row.status === 'sent', status: row.status, replayed: true,
-      telegram_message_id: row.telegram_message_id, error: row.error_code ?? undefined };
+      telegram_message_id: row.telegram_message_id, error: row.error_code ?? undefined,
+      ...(failure_reason && { http_status, telegram_error_code, failure_reason }) };
   };
   const existing = await getOutbox(db, opKey);
   if (existing) return replay(existing);
@@ -100,8 +102,11 @@ export async function sendOnce(db: D1Database, op: Operation, send: () => Promis
   } catch (err) {
     const error = err instanceof TelegramApiError ? err.kind : 'network_uncertain';
     const status = ['rejected', 'auth', 'rate_limited', 'conflict'].includes(error) ? 'rejected' : 'ambiguous';
-    await settleOutbox(db, opKey, status, { updated_at: now(), error_code: error });
-    return { ok: false, status, error };
+    const details = err instanceof TelegramApiError ? failureDiagnostics(err) : {};
+    requireValid(await settleOutbox(db, opKey, status, {
+      updated_at: now(), error_code: error, ...details,
+    }), 'settlement_failed');
+    return { ok: false, status, error, ...details };
   }
   const start = op.msg?.message_date ?? 0;
   const elapsed = Number.isSafeInteger(start) && start > 0 && Number.isSafeInteger(first.date) && first.date >= start

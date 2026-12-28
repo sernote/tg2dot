@@ -8,17 +8,18 @@ const worker = (await import(new URL('server/index.js', dist))).default;
 assert.equal(typeof worker.fetch, 'function');
 assert.deepEqual(JSON.parse(await read('hosting.json')), { d1: 'DB', r2: null, capabilities: ['mcp'] });
 const journal = JSON.parse(await read('drizzle/meta/_journal.json'));
-const snapshot = JSON.parse(await read('drizzle/meta/0000_snapshot.json'));
+const last = journal.entries.at(-1);
+const snapshot = JSON.parse(await read('drizzle/meta/' + last.tag.split('_')[0] + '_snapshot.json'));
 assert.equal(journal.dialect, 'sqlite');
 assert.equal(journal.entries[0].tag, '0000_init');
 assert.equal(journal.entries[0].idx, 0);
 assert.equal(snapshot.dialect, 'sqlite');
-assert.equal(snapshot.version, journal.entries[0].version);
+assert.equal(snapshot.version, last.version);
 const tables = ['approvals', 'installation', 'messages', 'outbox', 'subscription', 'topics'];
 assert.deepEqual(Object.keys(snapshot.tables).sort(), tables);
 const db = new DatabaseSync(':memory:');
 try {
-  db.exec(await read('drizzle/0000_init.sql'));
+  for (const { tag } of journal.entries) db.exec(await read('drizzle/' + tag + '.sql'));
   for (const table of tables) {
     const columns = db.prepare('PRAGMA table_info(' + table + ')').all().map(c => c.name);
     assert.deepEqual(columns, Object.keys(snapshot.tables[table].columns));
